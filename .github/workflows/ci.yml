@@ -1,0 +1,51 @@
+name: Zvan CI (Linux Build, Crypto Vectors, Benchmarks & QEMU ARM64/RISC-V64)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  linux-build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Toolchain & QEMU (ARM64 + RISC-V 64)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ qemu-system-arm qemu-system-misc
+
+      - name: Build Zvan Compiler & VM (Linux)
+        run: |
+          chmod +x build_linux.sh
+          ./build_linux.sh
+
+      - name: Verify NIST/RFC Crypto Vectors & Sandbox Escape Proof
+        run: |
+          ./zvanc examples/37_v14_crypto_and_sandbox_proof.zvan -o /tmp/crypto_test.zbc
+          ./zvan /tmp/crypto_test.zbc
+
+      - name: Verify v14.0 High-Level Immune & State Capsules
+        run: |
+          ./zvanc examples/35_v14_immune_and_capsules.zvan -o /tmp/v14_hl.zbc
+          ./zvan /tmp/v14_hl.zbc
+
+      - name: Verify Hardware-Independent ARM64 & RISC-V 64 under Real QEMU
+        run: |
+          ./zvanc examples/31_hardware_independent_arm64_rv64.zvan --arch aarch64 -o /tmp/v12_arm64.elf
+          ./zvanc examples/31_hardware_independent_arm64_rv64.zvan --arch riscv64 -o /tmp/v12_rv64.elf
+          timeout 10 qemu-system-aarch64 -M virt -cpu cortex-a57 -nic none -display none -serial file:/tmp/arm64.txt -kernel /tmp/v12_arm64.elf || true
+          timeout 10 qemu-system-riscv64 -M virt -bios none -nic none -display none -serial file:/tmp/rv64.txt -kernel /tmp/v12_rv64.elf || true
+          grep -q "ZVAN_PORTABLE_ALL_OK" /tmp/arm64.txt
+          grep -q "ZVAN_PORTABLE_ALL_OK" /tmp/rv64.txt
+          diff -u /tmp/arm64.txt /tmp/rv64.txt
+
+      - name: Run VM & Native Speed Benchmarks
+        run: |
+          ./zvanc benchmarks/bench_vm.zvan -o /tmp/bench_vm.zbc
+          ./zvan /tmp/bench_vm.zbc
+          ./zvanc benchmarks/bench_native.zvan -t elf -o /tmp/bench_native.elf
+          chmod +x /tmp/bench_native.elf
+          /tmp/bench_native.elf
