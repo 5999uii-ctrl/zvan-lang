@@ -1,0 +1,40 @@
+import zvan.generate zcard .VM;
+
+# 06_custom_file_format.zvan
+# 1) Compiles itself into a custom `.zcard` file with custom external header bytes!
+# 2) Teaches the Zvan VM a brand-new binary file format (`GameSave`) so external tools
+#    AND the Zvan VM both understand `hero.sav`!
+# 3) Uses the VM to inspect & execute EXE, ELF, BIN, and APK files directly!
+
+header "ZCRD\x01\x00"
+
+print "=== Zvan Custom File Format & Universal Binary Bridge ==="
+
+# Teach the VM a custom binary file format (magic + typed binary fields)
+format GameSave
+    magic "ZSAV"
+    u16 version
+    u32 score
+    u8 level
+    str16 player
+end
+
+# Write a real binary file on disk using the format so external apps can use it too
+bytes_written = save_format("GameSave", "examples/hero.sav", {
+    version: 2,
+    score: 98500,
+    level: 45,
+    player: "ZvanHero"
+})
+print "Saved external binary 'examples/hero.sav':", bytes_written, "bytes"
+
+# Now ask the Zvan VM to automatically understand 'examples/hero.sav' by its magic bytes!
+sav_info = understand("examples/hero.sav")
+print "VM Auto-Detected Format:", sav_info.format
+print "Decoded Player:", sav_info.fields.player, "| Score:", sav_info.fields.score, "| Level:", sav_info.fields.level
+
+# Ask the Zvan VM to inspect EXE, ELF, BIN, and APK binaries!
+for path in ["examples/02_windows_exe.exe", "examples/03_linux_elf.elf", "examples/04_raw_bin.bin", "examples/05_android_apk.apk"]
+    info = vm_inspect(path)
+    print "Inspected", path, "-> Format:", info.format, "| Arch:", info.arch, "| VM-Ready:", info.has_zvan_vm
+end

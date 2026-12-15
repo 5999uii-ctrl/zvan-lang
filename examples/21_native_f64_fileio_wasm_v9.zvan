@@ -1,0 +1,51 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# ==============================================================================
+# Zvan v9.0 — Pillar 2: Pure Native (!VM.!GC) Float64 + Zero-CRT File I/O + WASM
+# Zero VM, Zero GC, Zero C Runtime — Pure x86-64 SSE2 Machine Code!
+# ==============================================================================
+
+fn add_nums(a, b)
+    return a + b
+end
+
+fn square(x)
+    return x * x
+end
+
+fn max_val(a, b)
+    if a > b
+        return a
+    else
+        return b
+    end
+end
+
+fn half_val(x)
+    return x / 2.0
+end
+
+# 1. Native Hardware SSE2 Floating-Point (`f64`)!
+pi = 3.1415
+r  = 5.0
+area = pi * r * r
+half = area / 2.0
+diff = area - 50.0
+print "Native SSE2 f64 Area ->", area
+print "Native SSE2 f64 Half ->", half
+print "Native SSE2 f64 Diff ->", diff
+
+if area > 78.0
+    print "Float Compare -> OK"
+end
+
+# 2. Native Zero-CRT File Save & Load (Direct Win64 kernel32 / Linux syscalls!)
+save "Pure Native Zvan v9 File!" to "examples/_v9_native_note.txt"
+txt = load from "examples/_v9_native_note.txt"
+print "Native File Read ->", txt
+
+# 3. Native Integer & Float Functions (also compiles cleanly to WebAssembly `-t wasm`!)
+print "Native add_nums(20, 22) ->", add_nums(20, 22)
+print "Native square(9) ->", square(9)
+print "Native max_val(15, 42) ->", max_val(15, 42)
+print "Native f64 fn half_val(9.0) ->", half_val(9.0)

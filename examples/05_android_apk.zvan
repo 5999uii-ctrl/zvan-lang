@@ -1,0 +1,13 @@
+import zvan.generate apk .VM;
+
+# 05_android_apk.zvan
+# Generates a valid Android .apk archive (AndroidManifest.xml + classes.dex + assets/program.zbc)
+
+print "=== Zvan Android APK Package ==="
+app = {
+    package: "com.zvan.05_android_apk",
+    engine: "Dalvik DEX + Zvan Universal VM",
+    ready: true
+}
+print "App Package:", app.package
+print "App Engine :", app.engine

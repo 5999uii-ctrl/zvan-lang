@@ -1,0 +1,22 @@
+import zvan.generate boot .VM;
+
+# 08_bootloader.zvan
+# A REAL 16-bit x86 Bare-Metal BIOS Bootloader (0x7C00 + 0xAA55) written in Zvan!
+# Boots directly in QEMU / BIOS AND runs inside Zvan VM!
+
+clear screen blue
+color yellow on blue
+
+print "======================================"
+print "   ZVAN OS BARE-METAL BOOTLOADER v2   "
+print "======================================"
+print "Status : 16-bit x86 Real Mode @ 0x7C00"
+print "Syntax : Easier than Python!"
+
+ram16[0x500] = 0x1234
+port 0x3F8 <- 79
+port 0x3F8 <- 75
+port 0x3F8 <- 10
+port 0xF4  <- 0
+
+halt cpu

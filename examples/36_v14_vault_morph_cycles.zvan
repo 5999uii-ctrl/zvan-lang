@@ -1,0 +1,60 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# ==============================================================================
+# ZVAN v14.0 — WORLD-FIRST ULTRA-LOW-LEVEL SILICON FEATURES (!VM.!GC)
+#   1) `vault key[64] ... end` -> Hardware `REP STOSB` + `CLFLUSH` + `MFENCE`
+#   2) `morph fn` + `patch`    -> Live Self-Mutating x86-64 Instruction Immediates
+#   3) `within N cycles`       -> Serialized `LFENCE; RDTSC` ... `RDTSCP; LFENCE`
+# ==============================================================================
+
+morph fn fast_dsp(x)
+    return (x * @GAIN) + @BIAS
+end
+
+print "=== 1. HARDWARE-SEALED SELF-SHREDDING VAULT ==="
+saved_addr = 0
+vault secret_key[64]
+    saved_addr = secret_key
+    ram64[secret_key] = 0x123456789ABCDEF
+    print "Inside vault secret_key[0]:", ram64[secret_key]
+end
+# Immediately after vault exit, silicon REP STOSB + CLFLUSH + MFENCE wiped it!
+print "After vault exit secret_key[0] (must be 0):", ram64[saved_addr]
+
+print "=== 2. LIVE SELF-MUTATING MACHINE CODE (morph fn + patch) ==="
+# Default @GAIN=1, @BIAS=1 -> (42 * 1) + 1 = 43
+print "Before patch fast_dsp(42):", fast_dsp(42)
+
+# Rewrite live x86-64 immediate bytes in executable RAM!
+patch fast_dsp @GAIN = 12, @BIAS = 5
+# Now (42 * 12) + 5 = 509 (ZERO RAM load — baked into live CPU instruction!)
+print "After patch(12, 5) fast_dsp(42):", fast_dsp(42)
+
+patch fast_dsp @GAIN = 100, @BIAS = 7
+print "After patch(100, 7) fast_dsp(42):", fast_dsp(42)
+
+print "=== 3. HARDWARE CYCLE-CONTRACT (within N cycles) ==="
+overran_fast = 0
+within 500000 cycles
+    r = fast_dsp(10)
+on overrun(used)
+    overran_fast = 1
+    print "Unexpected overrun:", used
+end
+print "Fast block within budget (overran=0):", overran_fast
+
+overran_tight = 0
+within 1 cycles
+    i = 0
+    acc = 0
+    while i < 200
+        acc = acc + fast_dsp(i)
+        i = i + 1
+    end
+on overrun(used)
+    overran_tight = 1
+    print "Tight budget overrun detected! Cycles > 1:", used > 1
+end
+print "Tight budget caught (overran=1):", overran_tight
+print "=== V14 SILICON LOW-LEVEL ALL OK ==="
+return 0

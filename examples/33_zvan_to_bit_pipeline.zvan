@@ -1,0 +1,36 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# ==============================================================================
+# ZVAN -> BIT -> NATIVE .EXE PIPELINE TEST (v13.0)
+# Compiled by `zavn -t bit` -> Pure Roman Urdu `.bit` -> Assembled by `bit.exe`
+# ZERO NASM! ZERO GCC! ZERO VM! ZERO GC!
+# ==============================================================================
+
+fn square(n)
+    return n * n
+end
+
+fn sum_to(limit)
+    total = 0
+    i = 1
+    while i <= limit
+        total = total + i
+        i = i + 1
+    end
+    return total
+end
+
+print "=== ZVAN -> BIT -> NATIVE MACHINE CODE ==="
+a = square(12)
+print "square(12) ="
+print a
+
+b = sum_to(10)
+print "sum_to(10) ="
+print b
+
+c = a + b
+print "Total (144 + 55) ="
+print c
+print "=== 100% APNA TOOLCHAIN (ZERO NASM/GCC)! ==="
+return 0

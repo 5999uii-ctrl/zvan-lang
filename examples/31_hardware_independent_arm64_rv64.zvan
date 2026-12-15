@@ -1,0 +1,45 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# ==============================================================================
+# Zvan v12.0 — 100% Hardware-Independent Portable Native Program!
+# Exact same code compiles & runs natively on:
+#   1) x86-64 Windows (`zavn examples/31_hardware_independent_arm64_rv64.zvan`)
+#   2) ARM64 / AArch64 (`zavn --arch aarch64 ...` -> QEMU virt PL011 UART)
+#   3) RISC-V 64-bit   (`zavn --arch riscv64 ...` -> QEMU virt NS16550 UART)
+# Zero VM! Zero GC! Zero OS! Zero C Runtime!
+# ==============================================================================
+
+fn fib(n)
+    if n <= 1 then return n
+    return fib(n - 1) + fib(n - 2)
+end
+
+fn sum_to(n)
+    total = 0
+    i = 1
+    while i <= n
+        total = total + i
+        i = i + 1
+    end
+    return total
+end
+
+print "=== ZVAN HARDWARE-INDEPENDENT NATIVE DEMO ==="
+print "fib(12) ->", fib(12)
+print "sum_to(100) ->", sum_to(100)
+
+neg = -42
+print "neg / 6 ->", neg / 6, "| 100 % 7 ->", 100 % 7
+
+bits = (1 << 8) | 0x55
+print "bitwise ->", bits
+
+msg = "Hello " + "from Portable Zvan!"
+print "concat ->", msg
+
+buf = alloc 64
+ram64[buf] = 987654321
+print "flat ram64 ->", ram64[buf]
+
+print "ZVAN_PORTABLE_ALL_OK"
+return 0

@@ -1,0 +1,35 @@
+# 11_ultra_high_level.zvan
+# Normal High-Level Zvan v4.0 Mode (No lowworkofHW import -> VM + Managed Memory active!)
+# Syntax so clean & expressive that Python looks complicated!
+
+lang = "Zvan v4.0"
+ver  = 4
+print `=== Welcome to {lang} (Generation {ver * 1}) ===`
+
+# 1. Zero-bracket 'where' & 'map' list transformations (no '[x for x in ...]', no 'lambda'!)
+nums    = 1..10
+evens   = nums where x -> x.even
+squares = evens map x -> x * x
+
+print "Evens 1..10 :", evens
+print "Squares     :", squares
+print `Stats -> Sum: {squares.sum} | Avg: {squares.avg} | Max: {squares.max}`
+
+dups = list 5, 2, 5, 8, 2, 9
+print "Unique & Sorted:", dups.unique.sorted
+print "Reversed String:", "ZVAN".reversed
+
+# 2. Ultra-clean Pattern Matching ('match ... case/when ... -> ... end')
+role = "kernel"
+match role
+    case "web"    -> print "Mode: High-Level Web"
+    case "kernel" -> print "Mode: OS & Systems Engineering!"
+    else          -> print "Mode: General"
+end
+
+# 3. Clean 'try ... catch ... end' Error Handling
+try
+    bad = 100 / 0
+catch err
+    print `Safely caught error -> {err}`
+end

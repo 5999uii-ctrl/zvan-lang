@@ -1,0 +1,8 @@
+# Reusable Zvan v10.0 Math Module
+fn cube(n)
+    return n * n * n
+end
+
+fn greet_user(name)
+    return "Salam, " + name + " from lib_math_v10!"
+end

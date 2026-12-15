@@ -1,0 +1,218 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# ==============================================================================
+# ZVAN SNAKE — Real-Time Native Windows Arcade Game (~5 KB Pure Machine Code!)
+# Zero VM! Zero GC! Zero C Runtime! Direct kernel32.dll + msvcrt.dll FFI!
+# Controls: W (Up), S (Down), A (Left), D (Right), Q (Quit)
+# ==============================================================================
+
+extern fn GetStdHandle(id) from "kernel32.dll"
+extern fn SetConsoleCursorPosition(h, pos) from "kernel32.dll"
+extern fn Sleep(ms) from "kernel32.dll"
+extern fn GetTickCount64() from "kernel32.dll"
+extern fn _kbhit() from "msvcrt.dll"
+extern fn _getch() from "msvcrt.dll"
+extern fn putchar(ch) from "msvcrt.dll"
+extern fn system(cmd) from "msvcrt.dll"
+
+# Board dimensions: 30 x 14 playable area
+W = 30
+H = 14
+
+# Snake body coordinates stored in zero-GC flat RAM:
+#   0x010000 + i*8 : snake_x[i]
+#   0x014000 + i*8 : snake_y[i]
+#   0x020000 + y*W + x : cell render buffer
+SX_BASE = 0x010000
+SY_BASE = 0x014000
+GRID    = 0x020000
+
+fn set_snake(i, x, y)
+    ram64[SX_BASE + i * 8] = x
+    ram64[SY_BASE + i * 8] = y
+    return 0
+end
+
+fn get_sx(i)
+    return ram64[SX_BASE + i * 8]
+end
+
+fn get_sy(i)
+    return ram64[SY_BASE + i * 8]
+end
+
+# Simple fast PRNG (Linear Congruential Generator seeded by hardware ticks)
+rng = GetTickCount64() ^ rdtsc()
+
+fn next_rand(maxVal)
+    rng = (rng * 1103515245 + 12345) & 0x7FFFFFFF
+    return rng % maxVal
+end
+
+fn draw_board(hOut, slen, fx, fy, score)
+    # Move console cursor to top-left (0, 0) for zero-flicker redraw!
+    SetConsoleCursorPosition(hOut, 0)
+
+    print "=== ZVAN NATIVE SNAKE (v11.0 !VM.!GC) ==="
+    print "Score:", score, "| Length:", slen, "| Keys: W A S D (Q=Quit)   "
+
+    # Clear grid cells to space (32)
+    y = 0
+    while y < H
+        x = 0
+        while x < W
+            ram8[GRID + y * W + x] = 32
+            x += 1
+        end
+        y += 1
+    end
+
+    # Place food '*' (42)
+    ram8[GRID + fy * W + fx] = 42
+
+    # Place snake body 'o' (111) and head '@' (64)
+    i = slen - 1
+    while i >= 0
+        bx = get_sx(i)
+        by = get_sy(i)
+        if bx >= 0 and bx < W and by >= 0 and by < H
+            if i == 0
+                ram8[GRID + by * W + bx] = 64
+            else
+                ram8[GRID + by * W + bx] = 111
+            end
+        end
+        i -= 1
+    end
+
+    # Top border '+'---'+'
+    putchar(43)
+    x = 0
+    while x < W
+        putchar(45)
+        x += 1
+    end
+    putchar(43)
+    putchar(10)
+
+    # Playfield rows
+    y = 0
+    while y < H
+        putchar(124)
+        x = 0
+        while x < W
+            putchar(ram8[GRID + y * W + x])
+            x += 1
+        end
+        putchar(124)
+        putchar(10)
+        y += 1
+    end
+
+    # Bottom border
+    putchar(43)
+    x = 0
+    while x < W
+        putchar(45)
+        x += 1
+    end
+    putchar(43)
+    putchar(10)
+    return 0
+end
+
+# ==================== GAME INITIALIZATION ====================
+system("cls")
+hOut = GetStdHandle(-11)
+
+slen = 4
+set_snake(0, 15, 7)
+set_snake(1, 14, 7)
+set_snake(2, 13, 7)
+set_snake(3, 12, 7)
+
+dx = 1
+dy = 0
+score = 0
+fx = 22
+fy = 7
+alive = 1
+
+# ==================== MAIN GAME LOOP ====================
+while alive == 1
+    draw_board(hOut, slen, fx, fy, score)
+
+    # Non-blocking real-time keyboard polling!
+    if _kbhit() != 0
+        k = _getch()
+        # W/w (87/119) = Up
+        if (k == 119 or k == 87) and dy != 1
+            dx = 0
+            dy = -1
+        # S/s (83/115) = Down
+        elif (k == 115 or k == 83) and dy != -1
+            dx = 0
+            dy = 1
+        # A/a (65/97) = Left
+        elif (k == 97 or k == 65) and dx != 1
+            dx = -1
+            dy = 0
+        # D/d (68/100) = Right
+        elif (k == 100 or k == 68) and dx != -1
+            dx = 1
+            dy = 0
+        # Q/q (81/113) = Quit
+        elif k == 113 or k == 81
+            alive = 0
+        end
+    end
+
+    if alive == 1
+        nx = get_sx(0) + dx
+        ny = get_sy(0) + dy
+
+        # Wall collision check
+        if nx < 0 or nx >= W or ny < 0 or ny >= H
+            alive = 0
+        end
+
+        # Self collision check
+        if alive == 1
+            ci = 1
+            while ci < slen
+                if get_sx(ci) == nx and get_sy(ci) == ny
+                    alive = 0
+                end
+                ci += 1
+            end
+        end
+
+        if alive == 1
+            ate = 0
+            if nx == fx and ny == fy
+                ate = 1
+                score += 10
+                if slen < 200 then slen += 1
+                fx = next_rand(W)
+                fy = next_rand(H)
+            end
+
+            # Shift body segments forward
+            si = slen - 1
+            while si > 0
+                set_snake(si, get_sx(si - 1), get_sy(si - 1))
+                si -= 1
+            end
+            set_snake(0, nx, ny)
+        end
+
+        Sleep(110)
+    end
+end
+
+print ""
+print "========================================="
+print "   GAME OVER! Final Score:", score
+print "   Snake Length:", slen
+print "========================================="
+return 0

@@ -1,0 +1,18 @@
+# ==============================================================================
+# Zvan v10.0 — Multi-File Module Imports (`import "..."`) + Native HTTPS/TLS
+# ==============================================================================
+
+import "./lib_math_v10.zvan"
+# Importing same module twice is safely deduplicated!
+use "./lib_math_v10"
+
+print "Module cube(4) ->", cube(4)
+print "Module greet ->", greet_user("Zvan")
+
+# Verify native HTTPS/TLS engine handles invalid/unreachable HTTPS cleanly via try/catch
+try
+    r = fetch "https://127.0.0.1:1/test"
+    print "HTTPS Unexpected ->", r
+catch err
+    print "HTTPS Engine Active ->", err
+end

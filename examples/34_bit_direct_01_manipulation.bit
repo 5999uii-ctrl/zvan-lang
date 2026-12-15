@@ -1,0 +1,40 @@
+lafz "=== DIRECT 0/1 BIT MANIPULATION IN BIT ===" dikhao
+
+# Start with 0 (binary: 00000000)
+reg1 ma 0 rakho
+
+# Turn bit 0 ON -> 1 (00000001)
+reg1 ka bit 0 on karo
+# Turn bit 3 ON -> 9 (00001001)
+reg1 ka bit 3 on karo
+lafz "Bit 0 aur Bit 3 ON (1 + 8 = 9):" dikhao
+reg1 dikhao
+
+# Read bit 3 -> 1, Read bit 2 -> 0
+reg2 ma reg1 rakho
+reg2 ka bit 3 parho
+lafz "Bit 3 ki value (0 ya 1):" dikhao
+reg2 dikhao
+
+reg2 ma reg1 rakho
+reg2 ka bit 2 parho
+lafz "Bit 2 ki value (0 ya 1):" dikhao
+reg2 dikhao
+
+# Turn bit 0 OFF -> 8 (00001000)
+reg1 ka bit 0 off karo
+lafz "Bit 0 OFF karne ke baad (8):" dikhao
+reg1 dikhao
+
+# Flip bit 2 (0 -> 1) using register index reg3=2 -> 12 (00001100)
+reg3 ma 2 rakho
+reg1 ka bit reg3 ulat karo
+lafz "Bit 2 ulat karne ke baad (12):" dikhao
+reg1 dikhao
+
+# Flip ALL 64 bits (~0 = -1)
+reg4 ma 0 rakho
+reg4 ke bits ulat karo
+lafz "~0 (sab 64 bits ulat = -1):" dikhao
+reg4 dikhao
+wapas jao

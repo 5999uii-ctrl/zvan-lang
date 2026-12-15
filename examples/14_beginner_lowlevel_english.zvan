@@ -1,0 +1,53 @@
+import zvan.generate os .VM;
+
+# =====================================================================
+# Zvan v5.0 — World's Easiest Beginner Low-Level OS Syntax!
+# Reads like plain English, compiles to REAL 32-bit Ring-0 x86 Code!
+# =====================================================================
+
+ticks = 0
+sys_result = 0
+
+when timer ticks
+    ticks += 1
+end
+
+when syscall 0x80
+    sys_result = reg.eax * 2 + 10
+    reg.ebx = sys_result
+end
+
+clear screen blue
+color yellow on blue
+print "=== ZVAN v5.0 BEGINNER-FRIENDLY LOW-LEVEL OS ==="
+color white on blue
+
+# 1. Plain-English RAM Read & Write (No scary pointers or hex casts!)
+write u32 12345 to memory 0x100000
+val = read u32 from memory 0x100000
+print "Read from memory 0x100000 ->", val
+
+zero memory 0x100100 size 32
+zval = read u32 from memory 0x100100
+print "Zeroed memory check ->", zval
+
+# 2. Plain-English Bit Manipulation (Easier than Python!)
+flags = 0
+turn on bit 3 in flags
+turn on bit 1 in flags
+flip bit 1 in flags
+if is bit 3 on in flags then print "Bit 3 is ON! flags =", flags
+
+# 3. Plain-English Hardware Ports & VGA Screen
+send 65 to port 0x3F8
+com_status = listen port 0x3FD
+print "COM1 port status ->", com_status
+
+# 4. Plain-English Syscall Trigger
+reg.eax = 25
+call syscall 0x80
+print "Syscall 0x80 result ->", reg.ebx
+
+color lightgreen on black
+show " BEGINNER OS READY — ZERO ASSEMBLY NEEDED! " at row 24 col 0
+pause cpu

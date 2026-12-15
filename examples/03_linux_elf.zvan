@@ -1,0 +1,11 @@
+import zvan.generate ELF .VM;
+
+# 03_linux_elf.zvan
+# Generates a real 64-bit Linux ELF executable (x86-64 machine code + .zvan VM section)
+
+print "Hello from Zvan ELF64 Binary!"
+
+items = ["ELF64 Header", "PT_LOAD Segment", "x86-64 Syscall Code", ".zvan VM Section"]
+for idx in 0..3
+    print "  Component", idx + 1, "->", items[idx]
+end

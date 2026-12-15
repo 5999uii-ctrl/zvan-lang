@@ -1,0 +1,23 @@
+import zavn.lowworkofHW.!VM.!GC;
+target uefi
+
+# =====================================================================
+# Zvan v7.1 Full Compiled 64-Bit UEFI Application (BOOTX64.EFI)
+# Compiles functions, recursion, loops, variables, and dynamic print
+# directly to native x86-64 UEFI machine code (ConOut->OutputString)!
+# =====================================================================
+
+fn fib(n)
+    if n <= 1 then return n
+    return fib(n - 1) + fib(n - 2)
+end
+
+print "=== ZVAN 64-BIT COMPILED UEFI APP ==="
+x = fib(15)
+print "UEFI Dynamic fib(15) =", x
+
+sum = 0
+for i in 1..10
+    sum += i
+end
+print "UEFI Loop Sum (1..10) =", sum

@@ -1,0 +1,26 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# ==============================================================================
+# Zvan v11.0 — 100% Low-Level Parity: Arbitrary Windows DLL FFI + Real `free` Heap!
+# Zero VM, Zero GC, Zero CRT — Pure x86-64 Machine Code!
+# ==============================================================================
+
+# 1. Call ANY function from ANY Windows DLL directly via Win64 Microsoft ABI!
+extern fn GetCurrentProcessId() from "kernel32.dll"
+extern fn GetTickCount64() from "kernel32.dll"
+extern fn strlen(s) from "msvcrt.dll"
+
+pid = GetCurrentProcessId()
+ticks = GetTickCount64()
+slen = strlen("ZvanFFI_100Percent")
+
+print "Native DLL kernel32 GetCurrentProcessId ->", pid
+print "Native DLL kernel32 GetTickCount64 > 0 ->", ticks > 0
+print "Native DLL msvcrt strlen ->", slen
+
+# 2. Real Zero-GC Free-List Heap Allocator (`alloc` + `free` + exact reuse!)
+p1 = alloc 64
+ram64[p1] = 987654321
+free p1
+p2 = alloc 64
+print "Free-List Reuse (p1 == p2) ->", p1 == p2, "| Addr:", p2

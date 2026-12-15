@@ -1,0 +1,48 @@
+import zvan.generate os .VM;
+
+# =====================================================================
+# Zvan v8.0 — 3 World-Class Real Hardware Features (Plain English!)
+#   1. 128-Bit Hardware SSE2 SIMD (`simd add / sub / xor`)
+#   2. Real Hardware PCI Bus Scanner (`pci read / vendor / device`)
+#   3. Real Hardware ATA PIO Disk Sector Driver (`disk read / write`)
+# =====================================================================
+
+print "=== ZVAN v8.0: REAL SSE2 SIMD + PCI BUS + ATA PIO DISK ==="
+
+# 1. 128-Bit Hardware SSE2 SIMD (4x 32-bit integers in ONE CPU cycle!)
+a = alloc 16
+b = alloc 16
+c = alloc 16
+ram32[a]      = 100
+ram32[a + 4]  = 200
+ram32[a + 8]  = 300
+ram32[a + 12] = 400
+ram32[b]      = 10
+ram32[b + 4]  = 20
+ram32[b + 8]  = 30
+ram32[b + 12] = 40
+
+simd add 4 ints at c = a + b
+print "SSE2 SIMD Add ->", ram32[c], ram32[c + 4], ram32[c + 8], ram32[c + 12]
+
+simd xor 16 bytes at c = a ^ a
+print "SSE2 SIMD XOR (a^a) ->", ram32[c]
+
+# 2. Real Hardware PCI Configuration Space Scanner (Ports 0xCF8 / 0xCFC)
+v0 = pci vendor bus 0 dev 0
+d0 = pci device bus 0 dev 0
+raw0 = pci read bus 0 dev 0 func 0 reg 0
+print "PCI 0:0:0 -> Vendor:", v0, "| Device:", d0, "| Raw:", raw0
+
+# 3. Real Hardware ATA PIO LBA28 Disk Sector Driver (Ports 0x1F0..0x1F7)
+buf = alloc 512
+disk read sector 0 to buf
+mbr_sig = ram16[buf + 510]
+print "ATA PIO Disk Sector 0 MBR Sig (0xAA55=43605) ->", mbr_sig
+
+wbuf = alloc 512
+ram32[wbuf] = 0x5A56414E
+disk write sector 5 from wbuf
+rbuf = alloc 512
+disk read sector 5 to rbuf
+print "ATA PIO Disk Sector 5 Roundtrip ->", ram32[rbuf]

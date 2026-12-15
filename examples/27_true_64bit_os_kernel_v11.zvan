@@ -1,0 +1,16 @@
+import zvan.generate os64 .VM;
+
+# ==============================================================================
+# Zvan v11.0 — True 64-Bit Long-Mode Ring-0 Native AOT OS Kernel (`os64`)
+# Stage-1 MBR (0x7C00) -> Stage-2 Long-Mode Boot (GDT64/PML4/PAE/EFER.LME)
+# -> True 64-Bit x86-64 REX.W Kernel Entry @ 0x8200!
+# ==============================================================================
+
+fn fact64(n)
+    if n <= 1 then return 1
+    return n * fact64(n - 1)
+end
+
+ans = fact64(10)
+print "ZVAN_OS64_LONG_MODE_OK"
+print "64-bit Ring-0 fact64(10) ->", ans

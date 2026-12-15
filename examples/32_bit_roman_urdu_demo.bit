@@ -1,0 +1,53 @@
+# ==============================================================================
+# BIT LANGUAGE v1.0 — Pure Roman Urdu Assembly Language
+# Assembled by our own `bit.exe` (written 100% in Zvan !VM.!GC)
+# Zero NASM! Zero GCC! Direct 1-to-1 x86-64 Machine Code!
+# ==============================================================================
+
+lafz "=== BIT LANGUAGE (Pure Roman Urdu Assembly) ===" dikhao
+
+# 1. Basic registers & arithmetic
+reg1 ma 10 rakho
+reg2 ma 30 rakho
+reg1 ma reg2 joro
+lafz "10 + 30 =" dikhao
+reg1 dikhao
+
+# 2. Stack memory + Address loading (`[sp] ka address` -> LEA!)
+sp sa 16 ghatao
+reg3 ma 777 rakho
+[sp] ma reg3 rakho
+reg4 ma [sp] ka address rakho
+reg5 ma [reg4] rakho
+lafz "Memory [reg4] se parhi hui value (LEA + LOAD):" dikhao
+reg5 dikhao
+sp ma 16 joro
+
+# 3. Loop: Sum 1 to 10 = 55
+reg1 ma 0 rakho
+reg2 ma 1 rakho
+nishan loop_shuru:
+    reg1 ma reg2 joro
+    reg2 ma 1 joro
+    reg2 aur 10 ka muqabla karo
+    agar chota ya barabar to jao loop_shuru
+
+lafz "1 se 10 tak ka majmua (Loop):" dikhao
+reg1 dikhao
+
+# 4. Function call: double_karo(21) = 42
+reg1 ma 21 rakho
+bulao double_karo
+lafz "Function double_karo(21):" dikhao
+reg1 dikhao
+
+# Done! Jump over helper function to exit cleanly
+jao program_khatam
+
+nishan double_karo:
+    reg1 ko 2 sa zarb do
+    wapas jao
+
+nishan program_khatam:
+lafz "=== BIT EXECUTION 100% KAMYAB! ===" dikhao
+wapas jao

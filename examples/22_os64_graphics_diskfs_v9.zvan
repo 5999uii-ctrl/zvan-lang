@@ -1,0 +1,33 @@
+import zvan.generate os .VM;
+
+# ==============================================================================
+# Zvan v9.0 — Pillar 3: 64-Bit Long Mode OS Kernel, Graphics, Keyboard & Disk FS
+# ==============================================================================
+
+enable a20
+setup gdt
+enter 32bit
+enter 64bit
+
+# 1. Ultra-Easy Bare-Metal Graphics Drawing!
+draw pixel at 10, 20 color 0xFF0000
+draw box at 5, 5 size 10, 8 color 0x00FF00
+
+info = screen info
+print "OS Screen Mode ->", info["mode"], "| Pixels ->", info["pixels"], "| Boxes ->", info["boxes"]
+
+# 2. Ultra-Easy Keyboard Input!
+k = read key
+print "OS Key Code ->", k
+
+# 3. Ultra-Easy Bare-Metal Disk Filesystem (ZvanFS on ATA PIO Sectors!)
+disk format
+disk save "hello.txt" text "Salam from ZvanFS Disk!"
+disk save "os.cfg" text "mode=64bit"
+
+doc = disk load "hello.txt"
+cfg = disk load "os.cfg"
+flist = disk files
+print "Disk FS hello.txt ->", doc
+print "Disk FS os.cfg ->", cfg
+print "Disk FS Files ->", flist

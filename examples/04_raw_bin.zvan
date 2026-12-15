@@ -1,0 +1,9 @@
+import zvan.generate bin .VM;
+
+# 04_raw_bin.zvan
+# Generates a raw x86-64 machine code .bin file + Zvan VM capsule
+
+print "=== Zvan Raw .BIN Target ==="
+x = 21 * 2
+print "Computed answer inside .bin:", x
+return 42

@@ -1,0 +1,24 @@
+import zvan.generate os .VM;
+
+# ==============================================================================
+# Zvan v11.0 — Multi-Core SMP (LAPIC INIT-SIPI) & Bare-Metal Ethernet NIC Driver
+# ==============================================================================
+
+enable a20
+setup gdt
+enter 32bit
+
+fn core1_worker()
+    return 1
+end
+
+cores = cpu cores
+cid   = cpu core_id
+start core 1 at core1_worker
+
+mac = net mac
+net send "Zvan v11 Ethernet Frame #1"
+net send "Zvan v11 Ethernet Frame #2"
+
+print "SMP Cores > 0 ->", cores > 0, "| Core ID ->", cid
+print "NIC MAC ->", mac

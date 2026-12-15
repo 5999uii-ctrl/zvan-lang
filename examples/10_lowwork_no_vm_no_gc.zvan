@@ -1,0 +1,77 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# 10_lowwork_no_vm_no_gc.zvan
+# PURE HARDWARE NATIVE MODE: Zero VM! Zero Bytecode! Zero Garbage Collector!
+# Compiles directly to a ~2 KB standalone x86-64 Windows .exe (or Linux ELF64 with `-t elf`)!
+
+print "=== ZVAN v4.0 [!VM.!GC] PURE NATIVE MACHINE-CODE MODE ==="
+
+# 1. Zero-GC Memory Structs & Raw Arena Allocation (No pointers '*', no '->', no GC!)
+struct KernelTask
+    u32 pid
+    u64 rsp
+    u8  state
+end
+
+t1 = alloc KernelTask
+KernelTask[t1].pid   = 4096
+KernelTask[t1].rsp   = 0x90000
+KernelTask[t1].state = 1
+
+print "Zero-GC Struct Size:", KernelTask.size, "| Task PID:", KernelTask[t1].pid, "| RSP:", KernelTask[t1].rsp
+
+# 2. Ultra-Easy Bit Manipulation, Swap & Inline Machine Opcodes
+flags = 0
+set_bit 0 in flags
+set_bit 3 in flags
+toggle_bit 1 in flags
+clear_bit 0 in flags
+asm 0x90, 0x90
+
+a = 100
+b = 200
+swap a, b
+print "Bit Flags (bits 1 & 3 set = 10):", flags, "| Swapped a, b:", a, b
+
+# 3. Direct 4MB Hardware RAM Read/Write
+put "PURE NATIVE ZERO-VM RAM!" at 0x400
+ram32[0x1000] = 0x12345678
+print "RAM String:", ram_str(0x400), "| RAM32:", ram32[0x1000]
+
+# 4. Native Recursive Function + 10,000,000-Iteration Loop Benchmarked with Hardware RDTSC!
+fn fib(n)
+    if n <= 1 then return n
+    return fib(n - 1) + fib(n - 2)
+end
+
+c_start = rdtsc()
+f30 = fib(30)
+acc = 0
+for i in 1..10_000_000
+    acc += i
+end
+c_end = rdtsc()
+
+print "Native Recursive fib(30) =", f30
+print "Native 10,000,000 Loop Sum =", acc
+print "Hardware CPU Cycles (RDTSC) =", c_end - c_start
+
+# 5. Dynamic Array Allocated in Real Native RAM (Zero Fixed-Size Static Array!)
+arr = [10, 20, 30, 40]
+arr[2] = 99
+print "Native RAM Array:", arr[0], arr[2], "Count:", arr.count
+
+# 6. Real Hardware 128-Bit SSE2 SIMD Vector Add on Native x86-64 CPU!
+va = alloc 16
+vb = alloc 16
+vc = alloc 16
+ram32[va] = 100
+ram32[va + 4] = 200
+ram32[va + 8] = 300
+ram32[va + 12] = 400
+ram32[vb] = 1
+ram32[vb + 4] = 2
+ram32[vb + 8] = 3
+ram32[vb + 12] = 4
+simd add 4 ints at vc = va + vb
+print "Native x64 SSE2 SIMD:", ram32[vc], ram32[vc + 4], ram32[vc + 8], ram32[vc + 12]

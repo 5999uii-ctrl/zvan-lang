@@ -1,0 +1,77 @@
+import zvan.generate os .VM;
+
+# =====================================================================
+# Zvan v4.1 Full 32-Bit Protected-Mode Ring-0 Native AOT OS Kernel
+# Compiles EVERYTHING (structs, alloc, recursion, loops, on irq, on int,
+# registers, port I/O, VGA, Serial, asm) to real 32-bit Ring-0 x86 code!
+# =====================================================================
+
+struct Task
+    u32 pid
+    u32 state
+    u32 priority
+end
+
+irq0_ticks = 0
+syscall_hits = 0
+
+# Custom Hardware Timer IRQ0 Handler -> Installed in 32-bit IDT Gate 0x20
+# Auto-wrapped in: pushad -> body -> Master PIC EOI (out 0x20, 0x20) -> popad -> iretd!
+on irq 0
+    irq0_ticks += 1
+end
+
+# Custom Software Syscall Handler (`int 0x80`) -> Installed in 32-bit IDT Gate 0x80
+# Auto-wrapped in: pushad -> body -> popad -> iretd!
+on int 0x80
+    syscall_hits += 1
+    arg = reg.eax
+    reg.ebx = arg * 10 + 7
+end
+
+fn fib(n):
+    if n <= 1 then return n
+    return fib(n - 1) + fib(n - 2)
+end
+
+# 1. Boot Hardware Setup (Ring-0 Protected Mode)
+clear screen blue
+color yellow on blue
+setup pic
+setup idt
+enable timer 100
+
+print "=== ZVAN 32-BIT RING-0 NATIVE AOT OS KERNEL ==="
+color white on blue
+
+# 2. Real Recursion & Loops in 32-bit Ring-0 Machine Code
+f10 = fib(10)
+print "Ring-0 fib(10) =", f10
+
+sum = 0
+for i in 1..5
+    sum += i * i
+end
+print "Ring-0 sum of squares (1..5) =", sum
+
+# 3. Physical RAM Struct Allocation (0x100000+)
+t = alloc Task
+Task[t].pid = 1
+Task[t].state = 2
+Task[t].priority = 99
+print "Task PID:", Task[t].pid, "Priority:", Task[t].priority
+
+# 4. Real Software Interrupt (`int 0x80`) + Hardware Registers!
+reg.eax = 4
+interrupt 0x80
+print "Syscall int 0x80 -> hits:", syscall_hits, "result(reg.ebx):", reg.ebx
+print "Hardware CR0:", reg.cr0
+
+# 5. Inline Raw Machine Code & VGA Status Bar
+asm 0x90, 0x90
+color lightgreen on black
+vga_at 0, 24, " ZVAN OS RING-0 READY | IDT 256 GATES | INT 0x80 ACTIVE "
+serial "ZVAN_OS32_OK\n"
+
+enable interrupts
+halt cpu

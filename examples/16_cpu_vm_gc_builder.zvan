@@ -1,0 +1,67 @@
+# =====================================================================
+# Zvan v6.0 — Direct CPU Control + Mini-VM & GC Builder + Locked Sandbox
+# =====================================================================
+
+print "=== ZVAN v6.0 DIRECT CPU + MINI-VM + LOCKED SANDBOX ==="
+
+# 1. Plain-English Direct CPU Registers & Hardware Instructions
+set cpu eax to 42
+move cpu eax to cpu ebx
+print "Direct CPU Registers -> eax:", cpu eax, "| ebx:", cpu ebx
+print "Hardware CPUID:", cpu id, "| EFLAGS:", cpu flags
+memory barrier
+flush tlb
+cpu spin
+
+# 2. Struct Layout Introspection for Writing VMs & Garbage Collectors
+struct ObjHeader
+    u32 marked
+    u32 size
+    u64 next_ptr
+end
+print "GC ObjHeader -> sizeof:", sizeof(ObjHeader), "| offsetof(next_ptr):", offsetof(ObjHeader, next_ptr)
+assert sizeof(ObjHeader) == 16, "ObjHeader must be 16 bytes!"
+
+# 3. Write Your Own Stack VM in 15 Lines Using `enum`, `dispatch`, `push`, `pop from`, `peek`!
+enum OpCode
+    LOAD = 1
+    ADD  = 2
+    MUL  = 3
+    HALT = 99
+end
+
+program = [OpCode.LOAD, 10, OpCode.LOAD, 25, OpCode.ADD, OpCode.LOAD, 2, OpCode.MUL, OpCode.HALT]
+vm_stack = []
+pc = 0
+running = true
+
+while running
+    op = program[pc]
+    pc += 1
+    dispatch op
+        case OpCode.LOAD ->
+            push program[pc] on vm_stack
+            pc += 1
+        case OpCode.ADD ->
+            b = pop from vm_stack
+            a = pop from vm_stack
+            push (a + b) on vm_stack
+        case OpCode.MUL ->
+            b = pop from vm_stack
+            a = pop from vm_stack
+            push (a * b) on vm_stack
+        case OpCode.HALT ->
+            running = false
+    end
+end
+
+print "Mini-VM Result ((10 + 25) * 2) ->", peek vm_stack
+assert (peek vm_stack) == 70, "Mini-VM result must be 70!"
+
+# 4. Irreversible Security Sandbox Lock (`sandbox lock` prevents escape!)
+sandbox lock
+try
+    sandbox off
+catch err
+    print "Sandbox Escape Blocked ->", err
+end

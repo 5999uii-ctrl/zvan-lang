@@ -1,0 +1,104 @@
+import zvan.generate os .VM;
+
+# =====================================================================
+# Zvan v7.0 — Complete Assembly Replacement for Real OS Kernels!
+# =====================================================================
+
+struct PageEntry packed
+    u1 present
+    u1 writable
+    u3 flags
+    u32 frame
+end
+
+struct FakeLapic packed at 0x200000
+    u32 id
+    u32 eoi
+end
+
+counter = 10
+mtx = 0
+pf_hits = 0
+
+on fault page
+    pf_hits += 1
+end
+
+on fault protection
+    counter += 1
+end
+
+on nmi
+    counter += 1
+end
+
+on syscall
+    reg.rbx = reg.rax + 100
+end
+
+fn boot_entry() naked
+    return 77
+end
+
+print "=== ZVAN v7.0 COMPLETE OS & ASSEMBLY REPLACEMENT ==="
+
+# 1. All CPU Registers (rax..r15, cr0..cr4, eflags, segment regs)
+reg.r8 = 88
+reg.r15 = 155
+reg.cr4 = 0x20
+reg.cs = 0x08
+print "Extended Regs -> r8:", reg.r8, "| r15:", reg.r15, "| cr4:", reg.cr4, "| cs:", reg.cs
+
+# 2. Packed Struct + Bitfields + Fixed-Address MMIO Struct
+pe = alloc PageEntry
+PageEntry[pe].present = 1
+PageEntry[pe].writable = 1
+PageEntry[pe].flags = 5
+PageEntry[pe].frame = 0x1000
+print "Bitfields -> present:", PageEntry[pe].present, "| flags:", PageEntry[pe].flags, "| size:", sizeof(PageEntry)
+
+FakeLapic.id = 0x42
+FakeLapic.eoi = 0
+print "Fixed MMIO Struct -> Lapic.id:", FakeLapic.id
+
+# 3. Descriptor Tables, PAE-Safe Paging & Dynamic Multi-4MB Page Mapping
+load gdt at 0x800A
+load idt at 0x8048
+load task register 0x28
+enable paging
+map page 0x400000 to 0x200000 writable
+flush tlb
+
+# 4. Naked Function + Direct Hardware Stack push/pop
+push 1234
+pop popped_val
+print "Naked fn:", boot_entry(), "| Hardware pop:", popped_val
+
+# 5. Atomics, Mutex & MSR
+lock mutex mtx
+atomic add counter 5
+unlock mutex mtx
+memory barrier
+write msr 0xC0000080, 0x100
+msr_val = read msr 0xC0000080
+print "Atomic counter:", counter, "| MSR EFER:", msr_val
+
+# 6. Context Switch (with `addr of` & `init task`) + Fault/Syscall Trigger
+t1 = alloc 64
+t2 = alloc 64
+stk2 = alloc 4096
+fn_addr_val = addr of boot_entry
+init task t2 fn boot_entry stack (stk2 + 4096)
+switch task t1 to t2
+
+reg.rax = 50
+interrupt 0x80
+interrupt 14
+print "Syscall rbx:", reg.rbx, "| PageFault hits:", pf_hits
+
+# 7. Real Mode BIOS + Long Mode + Ring-3 User Mode
+bios video 3
+bios memory map to 0x9000
+switch to long mode
+enter user mode at 0x400000
+print "ZVAN_V7_OS_ALL_OK"

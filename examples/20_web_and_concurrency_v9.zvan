@@ -1,0 +1,49 @@
+# ==============================================================================
+# Zvan v9.0 — Pillar 1: Kid-Friendly Web Server, HTTP Fetch & Real Concurrency!
+# Syntax itna asaan ke Python se bhi 10x simple lagay!
+# ==============================================================================
+
+print "=== 1. Real HTTP Web Server + Fetch/Post ==="
+
+on web "/hello" -> reply "Hello from Zvan v9 Web Server! q=" + req_query
+
+on web "/echo"
+    reply "You sent: " + req_body
+end
+
+# Start real localhost HTTP server in background!
+start web on 18089 in background
+
+ans1 = fetch "http://127.0.0.1:18089/hello?user=Ali"
+ans2 = post "http://127.0.0.1:18089/echo" body "Salam Zvan!"
+print "GET /hello ->", ans1
+print "POST /echo ->", ans2
+
+stop web
+
+print "=== 2. Real Multi-Threaded Concurrency (Channels + Run Together) ==="
+
+box = channel
+
+in background
+    send "Pizza Ready!" to box
+end
+
+msg = take from box
+print "Channel Msg ->", msg
+
+# Run multiple tasks in parallel and wait for all automatically!
+results = channel
+run together
+    task "Job A" -> send 100 to results
+    task "Job B" -> send 200 to results
+end
+
+r1 = take from results
+r2 = take from results
+print "Parallel Sum ->", r1 + r2
+
+print "=== 3. Ultra-Easy File Save & Load ==="
+save "Zvan v9 is easier than Python!" to "examples/_v9_vm_note.txt"
+loaded = load from "examples/_v9_vm_note.txt"
+print "Loaded File ->", loaded

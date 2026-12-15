@@ -1,0 +1,52 @@
+import zvan.generate exe .VM;
+
+# 07_ultra_easy_syntax.zvan
+# Demonstrates Zvan v2.0 syntax — easier than Python for BOTH high-level & low-level!
+
+print "=== 1. Ultra-Easy IF / ELSE (No ':', no '==', 1-liner or block) ==="
+score = 95
+
+if score is 95 then print "Exact 95! (1-liner 'if ... is ... then')"
+if score > 50 -> print "Passed! (1-liner arrow '->')" else print "Retry"
+
+# Even single '=' inside 'if' works cleanly as equality (never an assignment bug!)
+if score = 95 and score.odd then print "95 is odd and equals 95!"
+
+print "=== 2. Ultra-Easy LIST (No brackets needed, plain English commands) ==="
+fruits = list "apple", "mango", "banana"
+add "orange" to fruits
+
+if fruits has "mango" then print "Yes, mango is in fruits!"
+if "kiwi" not in fruits then print "No kiwi yet!"
+
+nums = list 40, 10, 30, 20
+add 50 to nums
+remove 10 from nums
+
+print "Nums:", nums
+print "First:", nums.first, "| Last:", nums.last, "| Count:", nums.count
+print "Sum:", nums.sum, "| Max:", nums.max, "| Sorted:", nums.sorted
+
+# 1-liner function & 1-liner loop!
+fn square(n) -> n * n
+for n in 1..4 -> print "Square of", n, "is", square(n)
+
+print "=== 3. Ultra-Easy LOW-LEVEL (RAM, Registers, Ports, VGA — zero pointers!) ==="
+ram[0x100]   = 0x41          # 1-byte write ('A')
+ram16[0x200] = 0xAA55        # 16-bit write (boot signature!)
+ram32[0x300] = 0xCAFEBABE    # 32-bit write
+
+put "ZVAN LOW LEVEL" at 0x500
+copy ram 0x500 to 0x600 len 15
+fill ram 0x700 len 4 with 0xFF
+
+reg.ax = 0b1010_1111
+port 0x3F8 <- 90             # Send 'Z' (90) to COM1 serial port
+color yellow on blue
+vga[0] = "ZVAN"              # Write directly to VGA video RAM (0xB8000)!
+
+print "RAM[0x100]:", ram[0x100].char, "| RAM16[0x200]:", ram16[0x200].hex
+print "String in copied RAM[0x600]:", ram_str(0x600)
+print "CPU reg.ax:", reg.ax.hex, reg.ax.bin
+print "VGA[0..3] in physical RAM[0xB8000]:", vga[0] + vga[1] + vga[2] + vga[3]
+print "COM1 Serial Port Output:", serial_log()

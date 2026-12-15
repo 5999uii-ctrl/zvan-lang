@@ -1,0 +1,38 @@
+import zvan.generate os .VM;
+
+# 09_os_kernel.zvan
+# A REAL Multi-Stage 32-bit Protected-Mode Ring-0 OS Kernel written in Zvan!
+# Stage-1 MBR (0x7C00) loads Stage-2 Kernel (0x8000), enables A20, loads Flat 4GB GDT,
+# switches CPU to 32-bit Protected Mode (CR0.PE=1), remaps 8259 PIC, starts 100Hz PIT Timer,
+# builds 48-gate 32-bit IDT, writes to 1MB+ physical RAM, 32-bit VGA & Serial COM1!
+
+enable a20
+setup gdt
+enter 32bit
+setup pic
+enable timer 100
+setup idt
+enable interrupts
+
+clear screen blue
+color yellow on blue
+print "===================================================="
+print "      ZVAN OS v3.0 - 32-BIT PROTECTED MODE KERNEL   "
+print "===================================================="
+
+color lightgreen on blue
+print "[OK] Stage-1 MBR loaded Stage-2 Kernel @ 0x8000"
+print "[OK] A20 Line + Flat 4GB GDT + 32-bit Ring-0 Mode"
+print "[OK] 8259 PIC Remapped + 48-Gate IDT + 100Hz Timer"
+
+# Access full 32-bit physical RAM beyond 1MB (0x100000)!
+ram32[0x100000] = 0x5A56414E
+serial "ZvanOS 32-bit Protected Mode Kernel Ready!\n"
+
+color white on cyan
+vga_at 0, 24, " ZvanOS Kernel Active | Arch: x86-32 Protected Mode | RAM: 4GB Flat "
+
+status = os_status()
+if status.protected_mode_32bit then print "VM Hardware Check -> 32-bit Mode:", status.protected_mode_32bit, "| Timer Hz:", status.timer_hz
+
+halt cpu

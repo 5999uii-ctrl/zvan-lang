@@ -1,0 +1,28 @@
+import zvan.generate os .VM;
+
+# ==============================================================================
+# Zvan v10.0 — Real QEMU x86_64 Bare-Metal Hardware Boot (Graphics + Serial + FS)
+# ==============================================================================
+
+enable a20
+setup gdt
+enter 32bit
+
+fn kernel_calc(n)
+    total = 0
+    for i in 1..n
+        total += i
+    end
+    return total
+end
+
+draw pixel at 10, 10 color 0x0F
+draw box at 20, 20 size 8, 8 color 0x0A
+disk format
+disk save "boot.txt" text "ZVAN_QEMU_FS_OK"
+loaded = disk load "boot.txt"
+
+print "ZVAN_V10_QEMU_BOOT_OK"
+print "QEMU Sum(1..10) ->", kernel_calc(10)
+print "QEMU DiskFS ->", loaded
+halt cpu

@@ -1,0 +1,58 @@
+# =====================================================================
+# Zvan v5.1 Dynamic Real-RAM Arrays + Security Audit Verification
+# =====================================================================
+
+print "=== ZVAN v5.1 DYNAMIC REAL RAM & SECURITY AUDIT ==="
+
+# 1. Dynamic Arrays in Real VM RAM (No fixed-size array cap!)
+big_arr = []
+for i in 1..2000
+    add i to big_arr
+end
+print "Dynamic Array Count ->", big_arr.count, "| Last ->", big_arr.last
+
+# 2. Auto-Growing VM RAM beyond initial 4MB!
+p_big = alloc 5000000
+write u32 777777 to memory p_big
+print "Auto-Grown VM RAM (>4MB) Read ->", read u32 from memory p_big
+rs = ram_stats()
+print "VM RAM Stats -> total_bytes:", rs.vm_ram_bytes, "| live_arrays:", rs.live_arrays
+
+# 3. Security Fix: Negative RAM address blocked
+try
+    bad = ram[-1]
+catch err
+    print "Negative RAM Blocked ->", err
+end
+
+# 4. Security Fix: Oversized range OOM bomb blocked
+try
+    bomb = 1..5000000
+catch err
+    print "Range OOM Blocked ->", err
+end
+
+# 5. Security Fix: Sandbox blocks path traversal ('..')
+sandbox on
+try
+    t = read_text("../secret.txt")
+catch err
+    print "Traversal Blocked ->", err
+end
+
+# 6. Security Fix: Strict Sandbox blocks read_text AND direct RAM_WRITE
+sandbox strict
+try
+    r = read_text("README.md")
+catch err
+    print "Strict Read Blocked ->", err
+end
+try
+    write u32 1 to memory 0x500
+catch err
+    print "Strict RAM Write Blocked ->", err
+end
+sandbox off
+
+# 7. Security Fix: Safe slice clamping (no crash on out-of-range start)
+print "Safe Slice ->", "[" + slice("abc", 99, 100) + "]"

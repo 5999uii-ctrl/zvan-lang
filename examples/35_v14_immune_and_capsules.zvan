@@ -1,0 +1,46 @@
+# ==============================================================================
+# ZVAN v14.0 — WORLD-FIRST HIGH-LEVEL FEATURES
+#   1) Self-Healing Execution (`immune` + `heal_report()`)
+#   2) Cryptographically Signed Live State Teleportation (`freeze` / `revive`)
+# ==============================================================================
+
+print "=== 1. SELF-HEALING IMMUNE EXECUTION ==="
+immune
+    on div_zero  -> heal 0
+    on bad_index -> clamp
+    on overflow  -> saturate
+    on null_access -> heal "SAFE_DEFAULT"
+end
+
+a = 100 / 0
+print "100 / 0 healed ->", a
+
+arr = [10, 20, 30]
+print "arr[99] clamped ->", arr[99]
+
+big = 9000000000000000000 * 10
+print "Overflow saturated ->", big
+
+n = null
+print "null[0] healed ->", n[0]
+
+rep = heal_report()
+print "Total auto-healed faults:", len(rep)
+print "First heal log:", rep[0]
+
+print "=== 2. LIVE STATE CAPSULE TELEPORTATION (freeze / revive) ==="
+hero_score = 9500
+hero_name  = "ZvanPilot"
+hero_items = ["laser", "shield", "thruster"]
+freeze "examples/_v14_session.zcapsule" with key "ultra_secret_key_2026"
+
+# Wipe live variables completely
+hero_score = 0
+hero_name  = "WIPED"
+hero_items = []
+print "After wipe:", hero_score, hero_name, hero_items
+
+# Revive from cryptographically authenticated & encrypted capsule!
+revive "examples/_v14_session.zcapsule" with key "ultra_secret_key_2026"
+print "After revive:", hero_score, hero_name, hero_items
+print "=== V14 HIGH-LEVEL ALL OK ==="

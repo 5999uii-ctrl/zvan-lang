@@ -1,0 +1,93 @@
+# =====================================================================
+# Zvan v5.0 High-Level Security Sandbox, Real Cycle-Breaking GC & OOP
+# =====================================================================
+
+print "=== ZVAN v5.0 SECURE VM + REAL GC + OOP + PIPELINES ==="
+
+# 1. Ultra-Easy OOP Classes (zero __init__ boilerplate!)
+class Account
+    owner
+    balance
+    fn deposit(amount):
+        self.balance += amount
+    end
+    fn summary() -> `{self.owner}: ${self.balance}`
+end
+
+acc = Account("Ali", 1000)
+acc.deposit(500)
+print "OOP Account ->", acc.summary()
+
+# 2. Pipeline Operator |> + Fluent String/List Methods
+clean = "   zvan v5 secure vm   " |> trim |> upper
+print "Pipeline Text ->", clean
+nums = 1..8
+doubled_evens = nums |> where x -> x.even |> map x -> x * 10
+print "Pipeline List ->", doubled_evens
+
+# 3. Built-in Cryptography, Authenticated Encryption & XSS Sanitization
+secret_key = "ZvanMasterKey2026"
+digest = sha256("hello zvan")
+print "SHA-256('hello zvan') ->", digest[0:16] + "..."
+mac = hmac_sha256(secret_key, "transfer:500")
+print "HMAC-SHA256 len ->", mac.count
+
+cipher = encrypt("Top Secret Nuclear Launch Code", secret_key)
+plain  = decrypt(cipher, secret_key)
+print "Authenticated Decrypt ->", plain
+
+# Tamper Detection (wrong key MUST fail cleanly!)
+try
+    bad = decrypt(cipher, "WrongKey")
+catch err
+    print "Tamper Blocked ->", err
+end
+
+b64 = base64_encode("ZvanVM")
+print "Base64 Roundtrip ->", b64, "->", base64_decode(b64)
+print "Sanitized HTML ->", sanitize("<script>alert('xss')</script>")
+
+# 4. Built-in JSON Encode / Decode
+obj = { lang: "Zvan", version: 5, secure: true }
+js = json_encode(obj)
+parsed = json_decode(js)
+print "JSON Roundtrip ->", parsed.lang, "v" + parsed.version
+
+# 5. Const Immutability Protection
+const APP_NAME = "ZvanSecure"
+try
+    APP_NAME = "Hacked"
+catch err
+    print "Const Protected ->", err
+end
+
+# 6. Real Mark-and-Sweep Cycle-Breaking Garbage Collector!
+a = { name: "NodeA" }
+b = { name: "NodeB" }
+a.peer = b
+b.peer = a     # Reference cycle! (shared_ptr alone would leak this forever!)
+a = null
+b = null
+freed = gc_collect()
+stats = gc_stats()
+print "GC Collected -> freed:", freed, "| cycles_broken:", stats.cycles_broken
+
+# 7. Security Sandbox: Block Unauthorized File Writes & Infinite Loops!
+sandbox on
+try
+    write_text("hacked.txt", "evil payload")
+catch err
+    print "Sandbox Blocked File Write ->", err
+end
+
+limit steps 500
+try
+    while true
+        x = 1 + 1
+    end
+catch err
+    print "Sandbox Blocked Infinite Loop ->", err
+end
+
+sandbox off
+print "VM Status ->", vm_stats().sandbox_level

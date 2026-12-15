@@ -1,0 +1,27 @@
+import zvan.generate exe .VM;
+
+# 02_windows_exe.zvan
+# Generates a REAL standalone Windows .exe (runs directly in Windows AND inside Zvan VM!)
+
+print "=== Running Zvan Windows Native EXE ==="
+print "Target format:", target_format()
+
+fn fib(n)
+    if n <= 1
+        return n
+    end
+    a = 0
+    b = 1
+    for i in 2..n
+        temp = a + b
+        a = b
+        b = temp
+    end
+    return b
+end
+
+print "Fibonacci(10) =", fib(10)
+
+repeat 3
+    print "Native Windows Runtime + Zvan VM working smoothly!"
+end
