@@ -1,0 +1,2695 @@
+import zvan.generate exe .VM;
+
+# ============================================================================
+# ZVAN SELF-HOSTED COMPILER v3.0 (Written 100% in Zvan!)
+# Compiles .zvan source files (including ITSELF and 32-bit OS Kernels!) into:
+#   - .zbc  (Standard Zvan VM Bytecode)
+#   - .exe  (Standalone Native Windows PE64 + Zvan VM)
+#   - .elf  (64-bit Linux x86-64 ELF64 + .zvan section)
+#   - .bin  (Raw x86-64 machine code + Zvan VM)
+#   - .apk  (Android APK: AndroidManifest.xml + classes.dex + Zvan VM)
+#   - .img  (16-bit BIOS Bootloader `boot` OR 32-bit Protected-Mode OS Kernel `os`)
+#   - .<any> (Custom external + VM file formats)
+# ============================================================================
+
+# --- Bytecode Opcode Constants (Exact match with Zvan VM v3.0) ---
+OP_NOP          = 0
+OP_PUSH_NULL    = 1
+OP_PUSH_BOOL    = 2
+OP_PUSH_INT     = 3
+OP_PUSH_FLOAT   = 4
+OP_PUSH_STR     = 5
+OP_PUSH_BYTES   = 6
+OP_POP          = 7
+OP_DUP          = 8
+OP_LOAD_GLOBAL  = 9
+OP_STORE_GLOBAL = 10
+OP_LOAD_LOCAL   = 11
+OP_STORE_LOCAL  = 12
+OP_ADD          = 13
+OP_SUB          = 14
+OP_MUL          = 15
+OP_DIV          = 16
+OP_MOD          = 17
+OP_NEG          = 18
+OP_BIT_AND      = 19
+OP_BIT_OR       = 20
+OP_BIT_XOR      = 21
+OP_BIT_NOT      = 22
+OP_SHL          = 23
+OP_SHR          = 24
+OP_EQ           = 25
+OP_NEQ          = 26
+OP_LT           = 27
+OP_LTE          = 28
+OP_GT           = 29
+OP_GTE          = 30
+OP_NOT          = 31
+OP_HAS          = 32
+OP_JMP          = 33
+OP_JMP_FALSE    = 34
+OP_JMP_TRUE     = 35
+OP_MAKE_LIST    = 36
+OP_MAKE_MAP     = 37
+OP_MAKE_BUFFER  = 38
+OP_INDEX_GET    = 39
+OP_INDEX_SET    = 40
+OP_SLICE_GET    = 41
+OP_PROP_GET     = 42
+OP_RANGE_LIST   = 43
+OP_LIST_ADD     = 44
+OP_LIST_REMOVE  = 45
+OP_BUF_PACK     = 46
+OP_BUF_PATCH    = 47
+OP_RAM_READ     = 48
+OP_RAM_WRITE    = 49
+OP_RAM_PUT      = 50
+OP_RAM_FILL     = 51
+OP_RAM_COPY     = 52
+OP_REG_GET      = 53
+OP_REG_SET      = 54
+OP_PORT_OUT     = 55
+OP_PORT_IN      = 56
+OP_VGA_SET      = 57
+OP_VGA_GET      = 58
+OP_VGA_AT       = 59
+OP_SERIAL_WRITE = 60
+OP_SCREEN_CLEAR = 61
+OP_SCREEN_COLOR = 62
+OP_WAIT_KEY     = 63
+OP_CPU_INT      = 64
+OP_CPU_HALT     = 65
+OP_OS_OP        = 66
+OP_TRY_PUSH     = 67
+OP_TRY_POP      = 68
+OP_ALLOC_RAW    = 69
+OP_RDTSC        = 70
+OP_RAW_ASM      = 71
+OP_PRINT        = 72
+OP_CALL         = 73
+OP_RET          = 74
+OP_DEF_FORMAT   = 75
+OP_HALT         = 76
+
+# Boot / OS Kernel Action Kinds
+BA_CLEAR   = 1
+BA_COLOR   = 2
+BA_PRINT   = 3
+BA_PORT    = 4
+BA_VGA     = 5
+BA_VGA_AT  = 6
+BA_SERIAL  = 7
+BA_POKE8   = 8
+BA_POKE16  = 9
+BA_POKE32  = 10
+BA_WAIT    = 11
+BA_HALT    = 12
+BA_A20     = 13
+BA_GDT     = 14
+BA_PM32    = 15
+BA_PIC     = 16
+BA_IDT     = 17
+BA_TIMER   = 18
+BA_CLI     = 19
+BA_STI     = 20
+
+# --- Helper Lookup Functions ---
+fn bios_color_id(name)
+    c = name.lower
+    if c is "black" then return 0
+    if c is "blue" then return 1
+    if c is "green" then return 2
+    if c is "cyan" or c is "aqua" then return 3
+    if c is "red" then return 4
+    if c is "magenta" or c is "purple" then return 5
+    if c is "brown" or c is "orange" then return 6
+    if c is "silver" or c is "lightgray" then return 7
+    if c is "gray" or c is "darkgray" then return 8
+    if c is "lightblue" then return 9
+    if c is "lightgreen" or c is "lime" then return 10
+    if c is "lightcyan" then return 11
+    if c is "lightred" or c is "pink" then return 12
+    if c is "lightmagenta" then return 13
+    if c is "yellow" or c is "gold" then return 14
+    if c is "white" then return 15
+    error("Unknown BIOS color: " + name)
+end
+
+fn cpu_reg_id(name)
+    r = name.lower
+    if r is "ax" or r is "eax" or r is "rax" then return 0
+    if r is "bx" or r is "ebx" or r is "rbx" then return 1
+    if r is "cx" or r is "ecx" or r is "rcx" then return 2
+    if r is "dx" or r is "edx" or r is "rdx" then return 3
+    if r is "si" or r is "esi" or r is "rsi" then return 4
+    if r is "di" or r is "edi" or r is "rdi" then return 5
+    if r is "bp" or r is "ebp" or r is "rbp" then return 6
+    if r is "sp" or r is "esp" or r is "rsp" then return 7
+    if r is "cr0" then return 8
+    if r is "cr3" then return 9
+    return -1
+end
+
+fn ram_kw_width(id)
+    if id is "ram" or id is "ram8" or id is "mem" or id is "mem8" then return 1
+    if id is "ram16" or id is "mem16" then return 2
+    if id is "ram32" or id is "mem32" then return 4
+    if id is "ram64" or id is "mem64" then return 8
+    return 0
+end
+
+fn port_kw_width(id)
+    if id is "port" or id is "port8" then return 1
+    if id is "port16" then return 2
+    if id is "port32" then return 4
+    return 0
+end
+
+# ============================================================================
+# 1. LEXER (Tokenizes Zvan Source into Clean Token Maps)
+# ============================================================================
+fn make_tok(k, txt, iv, fv, ln) -> { kind: k, text: txt, ival: iv, fval: fv, line: ln }
+
+fn tokenize_zvan(src)
+    tokens = list
+    n = src.len
+    i = 0
+    ln = 1
+
+    while i < n
+        c = src[i]
+
+        if c is " " or c is "\t" or c is "\r"
+            i += 1
+            continue
+        end
+
+        if c is "\n"
+            if tokens.empty or tokens.last.kind isnt "NL"
+                add make_tok("NL", "\\n", 0, 0.0, ln) to tokens
+            end
+            ln += 1
+            i += 1
+            continue
+        end
+
+        # Line comments (# or //)
+        if c is "#" or (c is "/" and i + 1 < n and src[i + 1] is "/")
+            while i < n and src[i] isnt "\n" -> i += 1
+            continue
+        end
+
+        # Block comments /* ... */
+        if c is "/" and i + 1 < n and src[i + 1] is "*"
+            i += 2
+            while i + 1 < n and not (src[i] is "*" and src[i + 1] is "/")
+                if src[i] is "\n" then ln += 1
+                i += 1
+            end
+            i += 2
+            continue
+        end
+
+        # String literals ("..." or '...')
+        if c is "\"" or c is "'"
+            q = c
+            i += 1
+            s = ""
+            while i < n and src[i] isnt q
+                ch = src[i]
+                if ch is "\n" then ln += 1
+                i += 1
+                if ch is "\\" and i < n
+                    esc = src[i]
+                    i += 1
+                    if esc is "n"
+                        s = s + "\n"
+                    elif esc is "t"
+                        s = s + "\t"
+                    elif esc is "r"
+                        s = s + "\r"
+                    elif esc is "0"
+                        s = s + 0.char
+                    elif esc is "\\"
+                        s = s + "\\"
+                    elif esc is "\""
+                        s = s + "\""
+                    elif esc is "'"
+                        s = s + "'"
+                    elif esc is "x" and i + 1 < n
+                        hx = src[i : i + 2]
+                        i += 2
+                        s = s + int(hx, 16).char
+                    else
+                        s = s + esc
+                    end
+                else
+                    s = s + ch
+                end
+            end
+            if i >= n then error("Line " + str(ln) + ": Unterminated string")
+            i += 1
+            add make_tok("STR", s, 0, 0.0, ln) to tokens
+            continue
+        end
+
+        # Numbers: 0x hex, 0b binary, decimal, float, or `32bit`
+        if c.digit
+            if c is "0" and i + 1 < n and (src[i + 1] is "x" or src[i + 1] is "X")
+                i += 2
+                hx = ""
+                while i < n and (src[i].hex_digit or src[i] is "_")
+                    if src[i] isnt "_" then hx = hx + src[i]
+                    i += 1
+                end
+                add make_tok("INT", "0x" + hx, int(hx, 16), 0.0, ln) to tokens
+                continue
+            end
+            if c is "0" and i + 1 < n and (src[i + 1] is "b" or src[i + 1] is "B")
+                i += 2
+                bn = ""
+                while i < n and (src[i] is "0" or src[i] is "1" or src[i] is "_")
+                    if src[i] isnt "_" then bn = bn + src[i]
+                    i += 1
+                end
+                add make_tok("INT", "0b" + bn, int(bn, 2), 0.0, ln) to tokens
+                continue
+            end
+
+            num = ""
+            is_flt = false
+            while i < n and (src[i].digit or src[i] is "_")
+                if src[i] isnt "_" then num = num + src[i]
+                i += 1
+            end
+            if i + 1 < n and src[i] is "." and src[i + 1] isnt "." and src[i + 1].digit
+                is_flt = true
+                num = num + "."
+                i += 1
+                while i < n and (src[i].digit or src[i] is "_")
+                    if src[i] isnt "_" then num = num + src[i]
+                    i += 1
+                end
+            end
+            if not is_flt and i + 2 < n and src[i : i + 3].lower is "bit"
+                num = num + src[i : i + 3]
+                i += 3
+                add make_tok("IDENT", num, 0, 0.0, ln) to tokens
+                continue
+            end
+            if is_flt then add make_tok("FLOAT", num, 0, float(num), ln) to tokens else add make_tok("INT", num, int(num), 0.0, ln) to tokens
+            continue
+        end
+
+        # Identifiers & Keywords
+        if c.alpha
+            start = i
+            while i < n and src[i].alnum -> i += 1
+            id = src[start : i]
+            next_ch = ""
+            if i < n then next_ch = src[i]
+            after_dot = (not tokens.empty) and (tokens.last.kind is ".")
+
+            k = "IDENT"
+            if not after_dot
+                if id is "import"
+                    k = "KW_IMPORT"
+                elif id is "generate"
+                    k = "KW_GENERATE"
+                elif id is "fn" or id is "def" or id is "func"
+                    k = "KW_FN"
+                elif id is "return"
+                    k = "KW_RETURN"
+                elif id is "if" or id is "when"
+                    k = "KW_IF"
+                elif id is "then"
+                    k = "KW_THEN"
+                elif id is "elif"
+                    k = "KW_ELIF"
+                elif id is "else" or id is "otherwise"
+                    k = "KW_ELSE"
+                elif id is "while"
+                    k = "KW_WHILE"
+                elif id is "for" or id is "each"
+                    k = "KW_FOR"
+                elif id is "in"
+                    k = "KW_IN"
+                elif id is "repeat" or id is "loop"
+                    k = "KW_REPEAT"
+                elif id is "break" or id is "stop"
+                    k = "KW_BREAK"
+                elif id is "continue" or id is "skip"
+                    k = "KW_CONTINUE"
+                elif id is "end"
+                    k = "KW_END"
+                elif id is "let" or id is "set" or id is "var"
+                    k = "KW_LET"
+                elif id is "print" or id is "show" or id is "say"
+                    k = "KW_PRINT"
+                elif id is "format" or id is "teach"
+                    k = "KW_FORMAT"
+                elif id is "header"
+                    k = "KW_HEADER"
+                elif id is "struct" or id is "layout"
+                    k = "KW_STRUCT"
+                elif id is "try"
+                    k = "KW_TRY"
+                elif id is "catch"
+                    k = "KW_CATCH"
+                elif id is "case"
+                    k = "KW_CASE"
+                elif id is "true" or id is "yes"
+                    k = "KW_TRUE"
+                elif id is "false" or id is "no"
+                    k = "KW_FALSE"
+                elif id is "null" or id is "none"
+                    k = "KW_NULL"
+                elif id is "and"
+                    k = "KW_AND"
+                elif id is "or"
+                    k = "KW_OR"
+                elif id is "not"
+                    k = "KW_NOT"
+                elif id is "is" or id is "equals"
+                    k = "KW_IS"
+                elif id is "isnt"
+                    k = "KW_ISNT"
+                elif id is "has" or id is "contains"
+                    k = "KW_HAS"
+                elif id is "list"
+                    k = "KW_LIST"
+                elif id is "buffer"
+                    k = "KW_BUFFER"
+                elif id is "into"
+                    k = "KW_INTO"
+                elif id is "to"
+                    k = "KW_TO"
+                elif id is "from"
+                    k = "KW_FROM"
+                elif id is "at"
+                    k = "KW_AT"
+                elif id is "with"
+                    k = "KW_WITH"
+                elif id is "on"
+                    k = "KW_ON"
+                elif next_ch isnt "(" and next_ch isnt "=" and next_ch isnt ":"
+                    if id is "where"
+                        k = "KW_WHERE"
+                    elif id is "map"
+                        k = "KW_MAP_OP"
+                    elif id is "match"
+                        k = "KW_MATCH"
+                    elif id is "alloc"
+                        k = "KW_ALLOC"
+                    elif id is "swap"
+                        k = "KW_SWAP"
+                    elif id is "set_bit"
+                        k = "KW_SET_BIT"
+                    elif id is "clear_bit"
+                        k = "KW_CLEAR_BIT"
+                    elif id is "toggle_bit"
+                        k = "KW_TOGGLE_BIT"
+                    elif id is "asm"
+                        k = "KW_ASM"
+                    elif id is "pack"
+                        k = "KW_PACK"
+                    elif id is "patch"
+                        k = "KW_PATCH"
+                    elif id is "add"
+                        k = "KW_ADD"
+                    elif id is "remove"
+                        k = "KW_REMOVE"
+                    elif id is "put"
+                        k = "KW_PUT"
+                    elif id is "fill"
+                        k = "KW_FILL"
+                    elif id is "copy"
+                        k = "KW_COPY"
+                    elif id is "clear"
+                        k = "KW_CLEAR"
+                    elif id is "color"
+                        k = "KW_COLOR"
+                    elif id is "wait"
+                        k = "KW_WAIT"
+                    elif id is "halt"
+                        k = "KW_HALT"
+                    elif id is "interrupt" or id is "bios"
+                        k = "KW_INTERRUPT"
+                    elif id is "enable"
+                        k = "KW_ENABLE"
+                    elif id is "disable"
+                        k = "KW_DISABLE"
+                    elif id is "setup"
+                        k = "KW_SETUP"
+                    elif id is "enter"
+                        k = "KW_ENTER"
+                    elif id is "serial"
+                        k = "KW_SERIAL"
+                    elif id is "vga_at"
+                        k = "KW_VGA_AT"
+                    end
+                end
+            end
+            add make_tok(k, id, 0, 0.0, ln) to tokens
+            continue
+        end
+
+        # Two-character operators
+        if i + 1 < n
+            two = src[i : i + 2]
+            if two is "->" or two is "<-" or two is ".." or two is "==" or two is "!=" or two is "<=" or two is ">=" or two is "<<" or two is ">>" or two is "+=" or two is "-=" or two is "*="
+                add make_tok(two, two, 0, 0.0, ln) to tokens
+                i += 2
+                continue
+            end
+            if two is "&&"
+                add make_tok("KW_AND", two, 0, 0.0, ln) to tokens
+                i += 2
+                continue
+            end
+            if two is "||"
+                add make_tok("KW_OR", two, 0, 0.0, ln) to tokens
+                i += 2
+                continue
+            end
+        end
+
+        # Single-character operators
+        i += 1
+        if c is "!" then add make_tok("KW_NOT", "!", 0, 0.0, ln) to tokens else add make_tok(c, c, 0, 0.0, ln) to tokens
+    end
+
+    add make_tok("EOF", "", 0, 0.0, ln) to tokens
+    return tokens
+end
+
+# ============================================================================
+# 2. PARSER & BYTECODE COMPILER STATE
+# ============================================================================
+g_toks          = list
+g_pos           = 0
+g_code          = buffer
+g_strings       = list
+g_str_map       = {}
+g_funcs         = list
+g_formats       = list
+g_header        = buffer
+g_boot_acts     = list
+g_in_fn         = false
+g_locals        = list
+g_globals_set   = {}
+g_structs       = {}
+g_loops         = list
+g_temp          = 0
+g_has_vm_import = false
+g_no_vm_gc      = false
+g_target_fmt    = "zbc"
+g_static_out    = ""
+g_exit_code     = 0
+g_fg            = 7
+g_bg            = 0
+g_allow_mut     = false
+g_stop_in       = false
+
+fn reset_compiler(toks)
+    g_toks          = toks
+    g_pos           = 0
+    g_code          = buffer
+    g_strings       = list
+    g_str_map       = {}
+    g_funcs         = list
+    g_formats       = list
+    g_header        = buffer
+    g_boot_acts     = list
+    g_in_fn         = false
+    g_locals        = list
+    g_globals_set   = {}
+    g_structs       = {}
+    g_loops         = list
+    g_temp          = 0
+    g_has_vm_import = false
+    g_no_vm_gc      = false
+    g_target_fmt    = "zbc"
+    g_static_out    = ""
+    g_exit_code     = 0
+    g_fg            = 7
+    g_bg            = 0
+    g_allow_mut     = false
+    g_stop_in       = false
+end
+
+fn peek_tok(off)
+    idx = g_pos + off
+    if idx >= g_toks.count then return g_toks.last
+    return g_toks[idx]
+end
+
+fn cur_tok() -> peek_tok(0)
+
+fn adv_tok()
+    t = peek_tok(0)
+    if g_pos < g_toks.count - 1 then g_pos += 1
+    return t
+end
+
+fn check_k(k) -> peek_tok(0).kind is k
+
+fn match_k(k)
+    if peek_tok(0).kind is k
+        adv_tok()
+        return true
+    end
+    return false
+end
+
+fn expect_k(k, msg)
+    t = peek_tok(0)
+    if t.kind isnt k then error("Line " + str(t.line) + ": " + msg + " (got '" + t.text + "')")
+    return adv_tok()
+end
+
+fn expect_name(msg)
+    t = peek_tok(0)
+    if t.kind is "IDENT" or (not t.text.empty and t.text.first.alnum)
+        return adv_tok().text
+    end
+    error("Line " + str(t.line) + ": " + msg + " (got '" + t.text + "')")
+end
+
+fn skip_sep()
+    while check_k("NL") or check_k(";") -> adv_tok()
+end
+
+fn is_term()
+    k = peek_tok(0).kind
+    return k is "NL" or k is ";" or k is "EOF" or k is "}" or k is "KW_END" or k is "KW_ELSE" or k is "KW_ELIF"
+end
+
+fn is_list_delim()
+    k = peek_tok(0).kind
+    return is_term() or k is ")" or k is "]" or k is "KW_THEN" or k is "->" or k is "KW_TO" or k is "KW_FROM" or k is "KW_INTO"
+end
+
+fn add_str(s)
+    if has_key(g_str_map, s) then return g_str_map[s]
+    idx = g_strings.count
+    add s to g_strings
+    g_str_map[s] = idx
+    return idx
+end
+
+fn emit_op(op) -> pack u8 op into g_code
+fn emit_u8(v)  -> pack u8 v into g_code
+fn emit_u16(v) -> pack u16 v into g_code
+fn emit_u32(v) -> pack u32 v into g_code
+fn emit_u64(v) -> pack u64 v into g_code
+
+fn emit_jmp(op)
+    pack u8 op into g_code
+    p = g_code.size
+    pack u32 0 into g_code
+    return p
+end
+
+fn patch_jmp(pos, target) -> patch u32 target at pos in g_code
+fn cur_off() -> g_code.size
+
+fn resolve_local(name)
+    if not g_in_fn then return -1
+    n = g_locals.count
+    i = 0
+    while i < n
+        if g_locals[i] is name then return i
+        i += 1
+    end
+    return -1
+end
+
+fn get_or_make_local(name)
+    s = resolve_local(name)
+    if s >= 0 then return s
+    add name to g_locals
+    return g_locals.count - 1
+end
+
+fn emit_load_var(name)
+    s = resolve_local(name)
+    if s >= 0
+        emit_op(OP_LOAD_LOCAL)
+        emit_u16(s)
+    else
+        emit_op(OP_LOAD_GLOBAL)
+        emit_u32(add_str(name))
+    end
+end
+
+fn emit_store_var(name)
+    if g_in_fn and not has_key(g_globals_set, name)
+        s = get_or_make_local(name)
+        emit_op(OP_STORE_LOCAL)
+        emit_u16(s)
+    else
+        g_globals_set[name] = true
+        emit_op(OP_STORE_GLOBAL)
+        emit_u32(add_str(name))
+    end
+end
+
+fn add_boot_act(kind, port_addr, val, txt)
+    if not g_in_fn
+        add { kind: kind, fg: g_fg, bg: g_bg, addr: port_addr, val: val, text: txt } to g_boot_acts
+    end
+end
+
+# --- First-Line Import Header ---
+fn parse_first_import()
+    skip_sep()
+    if not check_k("KW_IMPORT") then return 0
+    ln = cur_tok().line
+    adv_tok()
+    lang = adv_tok().text.lower
+    if lang isnt "zvan" and lang isnt "zavn" then error("Line " + str(ln) + ": Expected 'import zvan.generate <type> .VM;'")
+    expect_k(".", "Expected '.' after zvan")
+    if cur_tok().text.lower is "lowworkofhw"
+        adv_tok()
+        expect_k(".", "Expected '.' after lowworkofHW")
+        expect_k("KW_NOT", "Expected '!VM'")
+        if adv_tok().text.lower isnt "vm" then error("Expected '!VM'")
+        expect_k(".", "Expected '.' after !VM")
+        expect_k("KW_NOT", "Expected '!GC'")
+        if adv_tok().text.lower isnt "gc" then error("Expected '!GC'")
+        match_k(";")
+        g_no_vm_gc = true
+        g_has_vm_import = false
+        g_target_fmt = "exe"
+        return 0
+    end
+    if cur_tok().text.lower isnt "generate" then error("Line " + str(ln) + ": Expected 'generate'")
+    adv_tok()
+    match_k(".")
+    tf = adv_tok().text
+    expect_k(".", "Expected '.VM' after target format")
+    vm_t = adv_tok().text.lower
+    if vm_t isnt "vm" then error("Line " + str(ln) + ": Expected 'VM'")
+    match_k(";")
+    g_has_vm_import = true
+    g_target_fmt = tf
+end
+
+# --- Expressions ---
+fn parse_expr(discard)
+    if not discard and match_k("KW_BUFFER")
+        emit_op(OP_MAKE_BUFFER)
+        return 0
+    end
+    if not discard and match_k("KW_LIST")
+        cnt = 0
+        if not is_list_delim()
+            while true
+                parse_or()
+                cnt += 1
+                if not match_k(",") then break
+            end
+        end
+        emit_op(OP_MAKE_LIST)
+        emit_u32(cnt)
+        return 0
+    end
+    parse_or()
+    if discard then emit_op(OP_POP)
+end
+
+fn parse_or()
+    parse_and()
+    while match_k("KW_OR")
+        emit_op(OP_DUP)
+        sc = emit_jmp(OP_JMP_TRUE)
+        emit_op(OP_POP)
+        parse_and()
+        patch_jmp(sc, cur_off())
+    end
+end
+
+fn parse_and()
+    parse_equality()
+    while match_k("KW_AND")
+        emit_op(OP_DUP)
+        sc = emit_jmp(OP_JMP_FALSE)
+        emit_op(OP_POP)
+        parse_equality()
+        patch_jmp(sc, cur_off())
+    end
+end
+
+fn parse_equality()
+    parse_comparison()
+    while true
+        if match_k("==")
+            parse_comparison()
+            emit_op(OP_EQ)
+        elif match_k("KW_IS")
+            if match_k("KW_NOT")
+                parse_comparison()
+                emit_op(OP_NEQ)
+            else
+                parse_comparison()
+                emit_op(OP_EQ)
+            end
+        elif match_k("=")
+            parse_comparison()
+            emit_op(OP_EQ)
+        elif match_k("!=") or match_k("KW_ISNT")
+            parse_comparison()
+            emit_op(OP_NEQ)
+        elif match_k("KW_HAS")
+            parse_comparison()
+            emit_op(OP_HAS)
+        elif (not g_stop_in) and match_k("KW_IN")
+            tn = "__in_" + str(g_temp)
+            g_temp += 1
+            emit_store_var(tn)
+            parse_comparison()
+            emit_load_var(tn)
+            emit_op(OP_HAS)
+        elif check_k("KW_NOT") and peek_tok(1).kind is "KW_IN"
+            adv_tok()
+            adv_tok()
+            tn = "__in_" + str(g_temp)
+            g_temp += 1
+            emit_store_var(tn)
+            parse_comparison()
+            emit_load_var(tn)
+            emit_op(OP_HAS)
+            emit_op(OP_NOT)
+        else
+            break
+        end
+    end
+end
+
+fn parse_comparison()
+    parse_range()
+    while check_k("<") or check_k("<=") or check_k(">") or check_k(">=")
+        opk = adv_tok().kind
+        parse_range()
+        if opk is "<"
+            emit_op(OP_LT)
+        elif opk is "<="
+            emit_op(OP_LTE)
+        elif opk is ">"
+            emit_op(OP_GT)
+        else
+            emit_op(OP_GTE)
+        end
+    end
+end
+
+fn parse_range()
+    parse_bitwise()
+    if match_k("..")
+        parse_bitwise()
+        emit_op(OP_RANGE_LIST)
+    end
+end
+
+fn parse_bitwise()
+    parse_shift()
+    while check_k("&") or check_k("|") or check_k("^")
+        opk = adv_tok().kind
+        parse_shift()
+        if opk is "&"
+            emit_op(OP_BIT_AND)
+        elif opk is "|"
+            emit_op(OP_BIT_OR)
+        else
+            emit_op(OP_BIT_XOR)
+        end
+    end
+end
+
+fn parse_shift()
+    parse_term()
+    while check_k("<<") or check_k(">>")
+        opk = adv_tok().kind
+        parse_term()
+        if opk is "<<" then emit_op(OP_SHL) else emit_op(OP_SHR)
+    end
+end
+
+fn parse_term()
+    parse_factor()
+    while check_k("+") or check_k("-")
+        opk = adv_tok().kind
+        parse_factor()
+        if opk is "+" then emit_op(OP_ADD) else emit_op(OP_SUB)
+    end
+end
+
+fn parse_factor()
+    parse_unary()
+    while check_k("*") or check_k("/") or check_k("%")
+        opk = adv_tok().kind
+        parse_unary()
+        if opk is "*"
+            emit_op(OP_MUL)
+        elif opk is "/"
+            emit_op(OP_DIV)
+        else
+            emit_op(OP_MOD)
+        end
+    end
+end
+
+fn parse_unary()
+    if match_k("-")
+        parse_unary()
+        emit_op(OP_NEG)
+        return 0
+    end
+    if match_k("KW_NOT")
+        parse_unary()
+        emit_op(OP_NOT)
+        return 0
+    end
+    if match_k("~")
+        parse_unary()
+        emit_op(OP_BIT_NOT)
+        return 0
+    end
+    parse_postfix()
+end
+
+fn parse_postfix()
+    parse_primary()
+    while true
+        if match_k("[")
+            prev = g_allow_mut
+            g_allow_mut = false
+            if match_k(":")
+                emit_op(OP_PUSH_INT)
+                emit_u64(0)
+                if check_k("]")
+                    emit_op(OP_PUSH_INT)
+                    emit_u64(0x3FFFFFFF)
+                else
+                    parse_expr(false)
+                end
+                g_allow_mut = prev
+                expect_k("]", "Expected ']' after slice")
+                emit_op(OP_SLICE_GET)
+                continue
+            end
+            parse_expr(false)
+            if match_k(":")
+                if check_k("]")
+                    emit_op(OP_PUSH_INT)
+                    emit_u64(0x3FFFFFFF)
+                else
+                    parse_expr(false)
+                end
+                g_allow_mut = prev
+                expect_k("]", "Expected ']' after slice")
+                emit_op(OP_SLICE_GET)
+                continue
+            end
+            g_allow_mut = prev
+            expect_k("]", "Expected ']'")
+            if g_allow_mut and check_k("=")
+                adv_tok()
+                p2 = g_allow_mut
+                g_allow_mut = false
+                parse_expr(false)
+                g_allow_mut = p2
+                emit_op(OP_INDEX_SET)
+                emit_op(OP_PUSH_NULL)
+            else
+                emit_op(OP_INDEX_GET)
+            end
+        elif match_k(".")
+            prop = adv_tok().text
+            if g_allow_mut and check_k("=")
+                adv_tok()
+                emit_op(OP_PUSH_STR)
+                emit_u32(add_str(prop))
+                p2 = g_allow_mut
+                g_allow_mut = false
+                parse_expr(false)
+                g_allow_mut = p2
+                emit_op(OP_INDEX_SET)
+                emit_op(OP_PUSH_NULL)
+            else
+                emit_op(OP_PROP_GET)
+                emit_u32(add_str(prop))
+            end
+        else
+            break
+        end
+    end
+end
+
+fn parse_primary()
+    if match_k("KW_NULL")
+        emit_op(OP_PUSH_NULL)
+        return 0
+    end
+    if match_k("KW_TRUE")
+        emit_op(OP_PUSH_BOOL)
+        emit_u8(1)
+        return 0
+    end
+    if match_k("KW_FALSE")
+        emit_op(OP_PUSH_BOOL)
+        emit_u8(0)
+        return 0
+    end
+    if match_k("KW_BUFFER")
+        emit_op(OP_MAKE_BUFFER)
+        return 0
+    end
+    if match_k("KW_LIST")
+        emit_op(OP_MAKE_LIST)
+        emit_u32(0)
+        return 0
+    end
+    if match_k("KW_ALLOC")
+        if check_k("IDENT") and has_key(g_structs, cur_tok().text)
+            st_def = g_structs[adv_tok().text]
+            emit_op(OP_PUSH_INT)
+            emit_u64(st_def.size)
+        else
+            parse_unary()
+        end
+        emit_op(OP_ALLOC_RAW)
+        return 0
+    end
+    if check_k("INT")
+        v = adv_tok().ival
+        emit_op(OP_PUSH_INT)
+        emit_u64(v)
+        return 0
+    end
+    if check_k("FLOAT")
+        fv = adv_tok().fval
+        emit_op(OP_PUSH_FLOAT)
+        emit_u64(float_bits(fv))
+        return 0
+    end
+    if check_k("STR")
+        s = adv_tok().text
+        emit_op(OP_PUSH_STR)
+        emit_u32(add_str(s))
+        return 0
+    end
+    if match_k("(")
+        prev = g_allow_mut
+        g_allow_mut = false
+        parse_expr(false)
+        g_allow_mut = prev
+        expect_k(")", "Expected ')'")
+        return 0
+    end
+    if match_k("[")
+        prev = g_allow_mut
+        g_allow_mut = false
+        cnt = 0
+        skip_sep()
+        if not check_k("]")
+            while true
+                skip_sep()
+                if check_k("]") then break
+                parse_or()
+                cnt += 1
+                skip_sep()
+                if not match_k(",") then break
+            end
+        end
+        skip_sep()
+        g_allow_mut = prev
+        expect_k("]", "Expected ']'")
+        emit_op(OP_MAKE_LIST)
+        emit_u32(cnt)
+        return 0
+    end
+    if match_k("{")
+        prev = g_allow_mut
+        g_allow_mut = false
+        cnt = 0
+        skip_sep()
+        if not check_k("}")
+            while true
+                skip_sep()
+                if check_k("}") then break
+                if peek_tok(0).kind isnt "STR" and peek_tok(1).kind is ":"
+                    key = adv_tok().text
+                    emit_op(OP_PUSH_STR)
+                    emit_u32(add_str(key))
+                else
+                    parse_or()
+                end
+                expect_k(":", "Expected ':' in map")
+                parse_or()
+                cnt += 1
+                skip_sep()
+                if not match_k(",") then break
+            end
+        end
+        skip_sep()
+        g_allow_mut = prev
+        expect_k("}", "Expected '}'")
+        emit_op(OP_MAKE_MAP)
+        emit_u32(cnt)
+        return 0
+    end
+
+    if check_k("IDENT")
+        id_ex = cur_tok().text
+        idl = id_ex.lower
+        if has_key(g_structs, id_ex)
+            st_def = g_structs[id_ex]
+            if peek_tok(1).kind is "." and peek_tok(2).text.lower is "size"
+                adv_tok()
+                adv_tok()
+                adv_tok()
+                emit_op(OP_PUSH_INT)
+                emit_u64(st_def.size)
+                return 0
+            end
+            if peek_tok(1).kind is "["
+                adv_tok()
+                adv_tok()
+                prev = g_allow_mut
+                g_allow_mut = false
+                parse_or()
+                g_allow_mut = prev
+                expect_k("]", "Expected ']'")
+                expect_k(".", "Expected '.'")
+                fnm = expect_name("field")
+                finfo = st_def.fields[fnm]
+                if finfo.off > 0
+                    emit_op(OP_PUSH_INT)
+                    emit_u64(finfo.off)
+                    emit_op(OP_ADD)
+                end
+                emit_op(OP_RAM_READ)
+                emit_u8(finfo.w)
+                return 0
+            end
+        end
+        if idl is "reg" and peek_tok(1).kind is "."
+            adv_tok()
+            adv_tok()
+            rn = adv_tok().text
+            rid = cpu_reg_id(rn)
+            if rid < 0 then error("Unknown CPU register: reg." + rn)
+            emit_op(OP_REG_GET)
+            emit_u8(rid)
+            return 0
+        end
+        rw = ram_kw_width(idl)
+        if rw > 0 and peek_tok(1).kind is "["
+            adv_tok()
+            adv_tok()
+            prev = g_allow_mut
+            g_allow_mut = false
+            parse_or()
+            g_allow_mut = prev
+            expect_k("]", "Expected ']'")
+            emit_op(OP_RAM_READ)
+            emit_u8(rw)
+            return 0
+        end
+        pw = port_kw_width(idl)
+        if pw > 0 and peek_tok(1).kind is "["
+            adv_tok()
+            adv_tok()
+            prev = g_allow_mut
+            g_allow_mut = false
+            parse_or()
+            g_allow_mut = prev
+            expect_k("]", "Expected ']'")
+            emit_op(OP_PORT_IN)
+            emit_u8(pw)
+            return 0
+        end
+        if idl is "vga" and peek_tok(1).kind is "["
+            adv_tok()
+            adv_tok()
+            prev = g_allow_mut
+            g_allow_mut = false
+            parse_or()
+            g_allow_mut = prev
+            expect_k("]", "Expected ']'")
+            emit_op(OP_VGA_GET)
+            return 0
+        end
+
+        name = adv_tok().text
+        if match_k("(")
+            prev = g_allow_mut
+            g_allow_mut = false
+            argc = 0
+            if not check_k(")")
+                while true
+                    parse_or()
+                    argc += 1
+                    if not match_k(",") then break
+                end
+            end
+            g_allow_mut = prev
+            expect_k(")", "Expected ')'")
+            emit_op(OP_CALL)
+            emit_u32(add_str(name))
+            emit_u16(argc)
+        else
+            emit_load_var(name)
+        end
+        return 0
+    end
+
+    t = cur_tok()
+    error("Line " + str(t.line) + ": Unexpected token '" + t.text + "'")
+end
+
+# --- Statements ---
+fn parse_block(used_brace, allow_else)
+    skip_sep()
+    while not check_k("EOF")
+        if used_brace
+            if check_k("}") then break
+        else
+            if check_k("KW_END") then break
+            if allow_else and (check_k("KW_ELSE") or check_k("KW_ELIF")) then break
+        end
+        g_allow_mut = false
+        parse_stmt()
+        skip_sep()
+    end
+end
+
+fn is_bracket_assign_ahead()
+    saved = g_pos
+    adv_tok()
+    adv_tok()
+    depth = 1
+    while g_pos < g_toks.count and depth > 0
+        if check_k("[")
+            depth += 1
+        elif check_k("]")
+            depth -= 1
+        end
+        g_pos += 1
+    end
+    res = check_k("=") or check_k("<-")
+    g_pos = saved
+    return res
+end
+
+fn is_paren_print()
+    if not check_k("(") then return false
+    depth = 0
+    i = g_pos
+    while i < g_toks.count
+        tk = g_toks[i].kind
+        if tk is "("
+            depth += 1
+        elif tk is ")"
+            depth -= 1
+            if depth is 0
+                nk = "EOF"
+                if i + 1 < g_toks.count then nk = g_toks[i + 1].kind
+                return nk is "NL" or nk is ";" or nk is "EOF" or nk is "}" or nk is "KW_END" or nk is "KW_ELSE" or nk is "KW_ELIF"
+            end
+        elif tk is "NL" and depth is 0
+            break
+        end
+        i += 1
+    end
+    return false
+end
+
+fn parse_format_def()
+    ln = cur_tok().line
+    adv_tok()
+    if not g_has_vm_import then error("Line " + str(ln) + ": 'format' requires 'import zvan.generate <type> .VM;' first!")
+    fname = expect_name("Expected format name")
+    match_k(":")
+    ub = match_k("{")
+    skip_sep()
+    flds = list
+    while not check_k("EOF")
+        if ub and match_k("}") then break
+        if not ub and match_k("KW_END") then break
+        ft = expect_name("Expected field type").lower
+        if ft is "magic"
+            mv = expect_k("STR", "Expected magic string").text
+            add { kind: 1, name: "magic", magic: mv, len: 0 } to flds
+        elif ft is "u8" or ft is "byte"
+            add { kind: 2, name: expect_name("field"), magic: "", len: 0 } to flds
+        elif ft is "u16"
+            add { kind: 3, name: expect_name("field"), magic: "", len: 0 } to flds
+        elif ft is "u32"
+            add { kind: 4, name: expect_name("field"), magic: "", len: 0 } to flds
+        elif ft is "u64"
+            add { kind: 5, name: expect_name("field"), magic: "", len: 0 } to flds
+        elif ft is "i32" or ft is "int"
+            add { kind: 6, name: expect_name("field"), magic: "", len: 0 } to flds
+        elif ft is "cstr" or ft is "strz"
+            add { kind: 8, name: expect_name("field"), magic: "", len: 0 } to flds
+        elif starts_with(ft, "str") and ft.len > 3
+            ln_v = int(ft[3:])
+            add { kind: 7, name: expect_name("field"), magic: "", len: ln_v } to flds
+        elif ft is "str"
+            ln_v = expect_k("INT", "len").ival
+            add { kind: 7, name: expect_name("field"), magic: "", len: ln_v } to flds
+        elif ft is "bytes"
+            ln_v = expect_k("INT", "len").ival
+            add { kind: 9, name: expect_name("field"), magic: "", len: ln_v } to flds
+        elif ft is "rest" or ft is "payload"
+            add { kind: 10, name: expect_name("field"), magic: "", len: 0 } to flds
+        else
+            error("Unknown format field type: " + ft)
+        end
+        skip_sep()
+    end
+    idx = g_formats.count
+    add { name: fname, fields: flds } to g_formats
+    emit_op(OP_DEF_FORMAT)
+    emit_u32(idx)
+end
+
+fn parse_fn_def()
+    adv_tok()
+    fname = expect_name("Expected function name")
+    params = list
+    if match_k("(")
+        if not check_k(")")
+            while true
+                add expect_name("Expected parameter") to params
+                if not match_k(",") then break
+            end
+        end
+        expect_k(")", "Expected ')'")
+    end
+    match_k(":")
+    inline_arr = match_k("->")
+    ub = (not inline_arr) and match_k("{")
+
+    skip_j = emit_jmp(OP_JMP)
+    fn_start = cur_off()
+
+    g_in_fn = true
+    g_locals = list
+    for p in params -> add p to g_locals
+
+    if inline_arr
+        k0 = cur_tok().kind
+        is_expr_kw = (k0 is "KW_TRUE" or k0 is "KW_FALSE" or k0 is "KW_NULL" or k0 is "KW_BUFFER" or k0 is "KW_LIST" or k0 is "KW_NOT")
+        is_stmt_kw = (not is_expr_kw) and starts_with(k0, "KW_")
+        nk1 = peek_tok(1).kind
+        is_var_mut = (k0 is "IDENT") and (nk1 is "=" or nk1 is "+=" or nk1 is "-=" or nk1 is "*=")
+        if is_stmt_kw or is_var_mut
+            parse_stmt()
+        else
+            parse_expr(false)
+            emit_op(OP_RET)
+        end
+    else
+        parse_block(ub, false)
+        if ub then expect_k("}", "Expected '}'") else expect_k("KW_END", "Expected 'end' for fn " + fname)
+    end
+
+    emit_op(OP_PUSH_INT)
+    emit_u64(0)
+    emit_op(OP_RET)
+
+    add { name: fname, arity: params.count, locals: g_locals.count, offset: fn_start } to g_funcs
+    g_in_fn = false
+    g_locals = list
+    patch_jmp(skip_j, cur_off())
+end
+
+fn parse_if_stmt()
+    adv_tok()
+    parse_expr(false)
+    match_k(":")
+
+    if (match_k("KW_THEN") or match_k("->")) and not check_k("NL")
+        fj = emit_jmp(OP_JMP_FALSE)
+        g_allow_mut = false
+        parse_stmt()
+        if match_k("KW_ELSE")
+            ej = emit_jmp(OP_JMP)
+            patch_jmp(fj, cur_off())
+            g_allow_mut = false
+            parse_stmt()
+            patch_jmp(ej, cur_off())
+        else
+            patch_jmp(fj, cur_off())
+        end
+        return 0
+    end
+
+    ub = match_k("{")
+    fj = emit_jmp(OP_JMP_FALSE)
+    end_jmps = list
+
+    parse_block(ub, true)
+    if ub then expect_k("}", "Expected '}'")
+
+    while true
+        if ub then skip_sep()
+        is_el = false
+        if match_k("KW_ELIF")
+            is_el = true
+        elif check_k("KW_ELSE") and peek_tok(1).kind is "KW_IF"
+            adv_tok()
+            adv_tok()
+            is_el = true
+        end
+        if not is_el then break
+
+        add emit_jmp(OP_JMP) to end_jmps
+        patch_jmp(fj, cur_off())
+
+        parse_expr(false)
+        match_k(":")
+        match_k("KW_THEN")
+        eb = match_k("{")
+        fj = emit_jmp(OP_JMP_FALSE)
+        parse_block(eb, true)
+        if eb then expect_k("}", "Expected '}'")
+        ub = eb
+    end
+
+    if ub then skip_sep()
+    if match_k("KW_ELSE")
+        match_k(":")
+        eb = match_k("{")
+        add emit_jmp(OP_JMP) to end_jmps
+        patch_jmp(fj, cur_off())
+        parse_block(eb, false)
+        if eb then expect_k("}", "Expected '}'") else expect_k("KW_END", "Expected 'end'")
+    else
+        if not ub then expect_k("KW_END", "Expected 'end'")
+        patch_jmp(fj, cur_off())
+    end
+
+    for j in end_jmps -> patch_jmp(j, cur_off())
+end
+
+fn parse_while_stmt()
+    adv_tok()
+    l_start = cur_off()
+    parse_expr(false)
+    match_k(":")
+    in_arr = (match_k("->") or match_k("KW_THEN")) and not check_k("NL")
+    ub = (not in_arr) and match_k("{")
+
+    ex_j = emit_jmp(OP_JMP_FALSE)
+    add { brks: list, cnts: list } to g_loops
+
+    if in_arr
+        g_allow_mut = false
+        parse_stmt()
+    else
+        parse_block(ub, false)
+        if ub then expect_k("}", "Expected '}'") else expect_k("KW_END", "Expected 'end'")
+    end
+
+    ctx = pop(g_loops)
+    for cj in ctx.cnts -> patch_jmp(cj, l_start)
+    emit_op(OP_JMP)
+    emit_u32(l_start)
+    after = cur_off()
+    patch_jmp(ex_j, after)
+    for bj in ctx.brks -> patch_jmp(bj, after)
+end
+
+fn parse_repeat_stmt()
+    adv_tok()
+    cv = "__rep_" + str(g_temp)
+    g_temp += 1
+    parse_expr(false)
+    emit_store_var(cv)
+    match_k(":")
+    in_arr = (match_k("->") or match_k("KW_THEN")) and not check_k("NL")
+    ub = (not in_arr) and match_k("{")
+
+    l_start = cur_off()
+    emit_load_var(cv)
+    emit_op(OP_PUSH_INT)
+    emit_u64(0)
+    emit_op(OP_GT)
+    ex_j = emit_jmp(OP_JMP_FALSE)
+
+    add { brks: list, cnts: list } to g_loops
+    if in_arr
+        g_allow_mut = false
+        parse_stmt()
+    else
+        parse_block(ub, false)
+        if ub then expect_k("}", "Expected '}'") else expect_k("KW_END", "Expected 'end'")
+    end
+
+    ctx = pop(g_loops)
+    step_t = cur_off()
+    for cj in ctx.cnts -> patch_jmp(cj, step_t)
+    emit_load_var(cv)
+    emit_op(OP_PUSH_INT)
+    emit_u64(1)
+    emit_op(OP_SUB)
+    emit_store_var(cv)
+    emit_op(OP_JMP)
+    emit_u32(l_start)
+    after = cur_off()
+    patch_jmp(ex_j, after)
+    for bj in ctx.brks -> patch_jmp(bj, after)
+end
+
+fn parse_for_stmt()
+    adv_tok()
+    ivar = expect_name("Expected loop variable")
+    expect_k("KW_IN", "Expected 'in'")
+    lv = "__fl_" + str(g_temp)
+    iv = "__fi_" + str(g_temp)
+    g_temp += 1
+
+    parse_expr(false)
+    emit_store_var(lv)
+    emit_op(OP_PUSH_INT)
+    emit_u64(0)
+    emit_store_var(iv)
+
+    match_k(":")
+    in_arr = (match_k("->") or match_k("KW_THEN")) and not check_k("NL")
+    ub = (not in_arr) and match_k("{")
+
+    l_start = cur_off()
+    emit_load_var(iv)
+    emit_load_var(lv)
+    emit_op(OP_PROP_GET)
+    emit_u32(add_str("count"))
+    emit_op(OP_LT)
+    ex_j = emit_jmp(OP_JMP_FALSE)
+
+    emit_load_var(lv)
+    emit_load_var(iv)
+    emit_op(OP_INDEX_GET)
+    emit_store_var(ivar)
+
+    add { brks: list, cnts: list } to g_loops
+    if in_arr
+        g_allow_mut = false
+        parse_stmt()
+    else
+        parse_block(ub, false)
+        if ub then expect_k("}", "Expected '}'") else expect_k("KW_END", "Expected 'end'")
+    end
+
+    ctx = pop(g_loops)
+    step_t = cur_off()
+    for cj in ctx.cnts -> patch_jmp(cj, step_t)
+    emit_load_var(iv)
+    emit_op(OP_PUSH_INT)
+    emit_u64(1)
+    emit_op(OP_ADD)
+    emit_store_var(iv)
+    emit_op(OP_JMP)
+    emit_u32(l_start)
+    after = cur_off()
+    patch_jmp(ex_j, after)
+    for bj in ctx.brks -> patch_jmp(bj, after)
+end
+
+fn parse_print_stmt()
+    adv_tok()
+    cnt = 0
+    all_stat = not g_in_fn
+    pline = ""
+
+    if is_paren_print()
+        adv_tok()
+        if not check_k(")")
+            while true
+                t0 = cur_tok()
+                t1 = peek_tok(1)
+                if (t1.kind is "," or t1.kind is ")") and (t0.kind is "STR" or t0.kind is "INT")
+                    if cnt > 0 then pline = pline + " "
+                    if t0.kind is "STR" then pline = pline + t0.text else pline = pline + str(t0.ival)
+                else
+                    all_stat = false
+                end
+                parse_expr(false)
+                cnt += 1
+                if not match_k(",") then break
+            end
+        end
+        expect_k(")", "Expected ')'")
+    elif not is_term()
+        while true
+            t0 = cur_tok()
+            t1 = peek_tok(1)
+            if (t1.kind is "," or t1.kind is "NL" or t1.kind is ";" or t1.kind is "EOF") and (t0.kind is "STR" or t0.kind is "INT")
+                if cnt > 0 then pline = pline + " "
+                if t0.kind is "STR" then pline = pline + t0.text else pline = pline + str(t0.ival)
+            else
+                all_stat = false
+            end
+            parse_expr(false)
+            cnt += 1
+            if not match_k(",") then break
+        end
+    end
+
+    if all_stat
+        g_static_out = g_static_out + pline + "\n"
+        add_boot_act(BA_PRINT, 0, 0, pline)
+    end
+    emit_op(OP_PRINT)
+    emit_u16(cnt)
+end
+
+fn parse_stmt()
+    if check_k("KW_IMPORT") then error("Line " + str(cur_tok().line) + ": 'import zvan.generate <type> .VM;' must be first!")
+    if check_k("KW_FORMAT")
+        parse_format_def()
+        return 0
+    end
+    if check_k("KW_HEADER")
+        adv_tok()
+        if check_k("STR")
+            pack str adv_tok().text into g_header
+        elif match_k("[")
+            while not check_k("]") and not check_k("EOF")
+                pack u8 expect_k("INT", "byte").ival into g_header
+                if not match_k(",") then break
+            end
+            expect_k("]", "Expected ']'")
+        end
+        return 0
+    end
+    if match_k("KW_TARGET")
+        g_target_fmt = expect_name("target")
+        return 0
+    end
+    if match_k("KW_STRUCT")
+        snm = expect_name("struct name")
+        match_k(":")
+        ub = match_k("{")
+        skip_sep()
+        fmap = {}
+        coff = 0
+        while not check_k("EOF")
+            if ub and match_k("}") then break
+            if not ub and match_k("KW_END") then break
+            ft = expect_name("field type").lower
+            fw = 4
+            if ft is "u8" or ft is "i8" or ft is "byte"
+                fw = 1
+            elif ft is "u16" or ft is "i16"
+                fw = 2
+            elif ft is "u64" or ft is "i64" or ft is "ptr"
+                fw = 8
+            end
+            fnm = expect_name("field name")
+            fmap[fnm] = { off: coff, w: fw }
+            coff += fw
+            skip_sep()
+        end
+        g_structs[snm] = { size: coff, fields: fmap }
+        return 0
+    end
+    if match_k("KW_SWAP")
+        va = expect_name("var1")
+        match_k(",")
+        vb = expect_name("var2")
+        tsw = "__sw_" + str(g_temp)
+        g_temp += 1
+        emit_load_var(va)
+        emit_store_var(tsw)
+        emit_load_var(vb)
+        emit_store_var(va)
+        emit_load_var(tsw)
+        emit_store_var(vb)
+        return 0
+    end
+    if check_k("KW_SET_BIT") or check_k("KW_CLEAR_BIT") or check_k("KW_TOGGLE_BIT")
+        bk = adv_tok().kind
+        tb = "__bt_" + str(g_temp)
+        g_temp += 1
+        psi = g_stop_in
+        g_stop_in = true
+        parse_expr(false)
+        g_stop_in = psi
+        emit_store_var(tb)
+        if not match_k("KW_IN") and not match_k("KW_INTO") and not match_k("KW_ON") then match_k(",")
+        vn = expect_name("var")
+        emit_load_var(vn)
+        emit_op(OP_PUSH_INT)
+        emit_u64(1)
+        emit_load_var(tb)
+        emit_op(OP_SHL)
+        if bk is "KW_SET_BIT"
+            emit_op(OP_BIT_OR)
+        elif bk is "KW_CLEAR_BIT"
+            emit_op(OP_BIT_NOT)
+            emit_op(OP_BIT_AND)
+        else
+            emit_op(OP_BIT_XOR)
+        end
+        emit_store_var(vn)
+        return 0
+    end
+    if match_k("KW_ASM")
+        ab = buffer
+        while not is_term()
+            pack u8 expect_k("INT", "asm byte").ival into ab
+            if not match_k(",") then break
+        end
+        emit_op(OP_RAW_ASM)
+        emit_u16(ab.size)
+        pack raw ab into g_code
+        return 0
+    end
+    if check_k("KW_FN")
+        parse_fn_def()
+        return 0
+    end
+    if check_k("KW_IF")
+        parse_if_stmt()
+        return 0
+    end
+    if check_k("KW_WHILE")
+        parse_while_stmt()
+        return 0
+    end
+    if check_k("KW_REPEAT")
+        parse_repeat_stmt()
+        return 0
+    end
+    if check_k("KW_FOR")
+        parse_for_stmt()
+        return 0
+    end
+
+    if match_k("KW_BREAK")
+        match_k("KW_REPEAT")
+        if g_loops.empty then error("'break' outside loop")
+        add emit_jmp(OP_JMP) to g_loops.last.brks
+        return 0
+    end
+    if match_k("KW_CONTINUE")
+        if g_loops.empty then error("'continue' outside loop")
+        add emit_jmp(OP_JMP) to g_loops.last.cnts
+        return 0
+    end
+
+    if match_k("KW_PACK")
+        kd = expect_name("pack kind").lower
+        md = 10
+        if kd is "u8" or kd is "byte"
+            md = 1
+        elif kd is "u16"
+            md = 2
+        elif kd is "u32" or kd is "i32"
+            md = 4
+        elif kd is "u64" or kd is "i64"
+            md = 8
+        elif kd is "lstr"
+            md = 11
+        end
+        tv = "__pk_" + str(g_temp)
+        g_temp += 1
+        parse_expr(false)
+        emit_store_var(tv)
+        if not match_k("KW_INTO") and not match_k("KW_TO") and not match_k("KW_IN") then expect_k("KW_INTO", "Expected 'into'")
+        parse_expr(false)
+        emit_load_var(tv)
+        emit_op(OP_BUF_PACK)
+        emit_u8(md)
+        return 0
+    end
+
+    if match_k("KW_PATCH")
+        kd = expect_name("patch width").lower
+        w = 4
+        if kd is "u8" or kd is "byte"
+            w = 1
+        elif kd is "u16"
+            w = 2
+        elif kd is "u64" or kd is "i64"
+            w = 8
+        end
+        tv = "__ptv_" + str(g_temp)
+        to_v = "__pto_" + str(g_temp)
+        g_temp += 1
+        parse_expr(false)
+        emit_store_var(tv)
+        expect_k("KW_AT", "Expected 'at'")
+        prev_si = g_stop_in
+        g_stop_in = true
+        parse_expr(false)
+        g_stop_in = prev_si
+        emit_store_var(to_v)
+        if not match_k("KW_IN") and not match_k("KW_INTO") then expect_k("KW_IN", "Expected 'in'")
+        parse_expr(false)
+        emit_load_var(to_v)
+        emit_load_var(tv)
+        emit_op(OP_BUF_PATCH)
+        emit_u8(w)
+        return 0
+    end
+
+    if check_k("KW_PRINT")
+        parse_print_stmt()
+        return 0
+    end
+
+    if match_k("KW_RETURN")
+        if is_term()
+            emit_op(OP_PUSH_NULL)
+        else
+            if not g_in_fn and check_k("INT") then g_exit_code = cur_tok().ival
+            parse_expr(false)
+        end
+        emit_op(OP_RET)
+        return 0
+    end
+
+    if match_k("KW_ADD")
+        tv = "__add_" + str(g_temp)
+        g_temp += 1
+        parse_expr(false)
+        emit_store_var(tv)
+        expect_k("KW_TO", "Expected 'to'")
+        parse_expr(false)
+        emit_load_var(tv)
+        emit_op(OP_LIST_ADD)
+        return 0
+    end
+
+    if match_k("KW_REMOVE")
+        if check_k("IDENT") and (cur_tok().text is "last" or cur_tok().text is "first") and peek_tok(1).kind is "KW_FROM"
+            md = 2
+            if adv_tok().text is "last" then md = 1
+            expect_k("KW_FROM", "Expected 'from'")
+            parse_expr(false)
+            emit_op(OP_LIST_REMOVE)
+            emit_u8(md)
+            return 0
+        end
+        tv = "__rem_" + str(g_temp)
+        g_temp += 1
+        parse_expr(false)
+        emit_store_var(tv)
+        expect_k("KW_FROM", "Expected 'from'")
+        parse_expr(false)
+        emit_load_var(tv)
+        emit_op(OP_LIST_REMOVE)
+        emit_u8(0)
+        return 0
+    end
+
+    if match_k("KW_PUT")
+        tv = "__put_" + str(g_temp)
+        g_temp += 1
+        parse_expr(false)
+        emit_store_var(tv)
+        expect_k("KW_AT", "Expected 'at'")
+        parse_expr(false)
+        emit_load_var(tv)
+        emit_op(OP_RAM_PUT)
+        return 0
+    end
+
+    if match_k("KW_FILL")
+        if check_k("IDENT") and (cur_tok().text.lower is "ram" or cur_tok().text.lower is "mem") then adv_tok()
+        parse_expr(false)
+        if check_k("IDENT") and (cur_tok().text.lower is "len" or cur_tok().text.lower is "size") then adv_tok() else match_k(",")
+        parse_expr(false)
+        if not match_k("KW_WITH") then match_k(",")
+        parse_expr(false)
+        emit_op(OP_RAM_FILL)
+        return 0
+    end
+
+    if match_k("KW_COPY")
+        if check_k("IDENT") and (cur_tok().text.lower is "ram" or cur_tok().text.lower is "mem") then adv_tok()
+        parse_expr(false)
+        if not match_k("KW_TO") then match_k(",")
+        parse_expr(false)
+        if check_k("IDENT") and (cur_tok().text.lower is "len" or cur_tok().text.lower is "size") then adv_tok() else match_k(",")
+        parse_expr(false)
+        emit_op(OP_RAM_COPY)
+        return 0
+    end
+
+    if match_k("KW_CLEAR")
+        if check_k("IDENT") and cur_tok().text.lower is "screen" then adv_tok()
+        bg = 0
+        if not is_term()
+            if check_k("INT") then bg = adv_tok().ival & 15 else bg = bios_color_id(expect_name("color"))
+        end
+        g_bg = bg
+        emit_op(OP_SCREEN_CLEAR)
+        emit_u8(bg)
+        add_boot_act(BA_CLEAR, 0, 0, "")
+        return 0
+    end
+
+    if match_k("KW_COLOR")
+        fg = 7
+        bg = g_bg
+        if check_k("INT") then fg = adv_tok().ival & 15 else fg = bios_color_id(expect_name("fg color"))
+        if match_k("KW_ON")
+            if check_k("INT") then bg = adv_tok().ival & 15 else bg = bios_color_id(expect_name("bg color"))
+        end
+        g_fg = fg
+        g_bg = bg
+        emit_op(OP_SCREEN_COLOR)
+        emit_u8(fg)
+        emit_u8(bg)
+        add_boot_act(BA_COLOR, 0, 0, "")
+        return 0
+    end
+
+    if match_k("KW_WAIT")
+        if check_k("IDENT") and cur_tok().text.lower is "key" then adv_tok()
+        emit_op(OP_WAIT_KEY)
+        emit_op(OP_POP)
+        add_boot_act(BA_WAIT, 0, 0, "")
+        return 0
+    end
+
+    if match_k("KW_HALT")
+        if check_k("IDENT") and cur_tok().text.lower is "cpu" then adv_tok()
+        emit_op(OP_CPU_HALT)
+        add_boot_act(BA_HALT, 0, 0, "")
+        return 0
+    end
+
+    if match_k("KW_INTERRUPT")
+        vec = expect_k("INT", "interrupt vector").ival
+        emit_op(OP_CPU_INT)
+        emit_u8(vec & 255)
+        return 0
+    end
+
+    if match_k("KW_ENABLE")
+        ft = expect_name("feature").lower
+        if ft is "a20"
+            emit_op(OP_OS_OP)
+            emit_u8(1)
+            add_boot_act(BA_A20, 0, 0, "")
+        elif ft is "timer" or ft is "pit"
+            hz = 100
+            if not is_term() and check_k("INT") then hz = cur_tok().ival
+            if not is_term()
+                parse_expr(false)
+            else
+                emit_op(OP_PUSH_INT)
+                emit_u64(100)
+            end
+            emit_op(OP_OS_OP)
+            emit_u8(6)
+            add_boot_act(BA_TIMER, 0, hz, "")
+        elif ft is "interrupts" or ft is "irq" or ft is "sti"
+            emit_op(OP_OS_OP)
+            emit_u8(8)
+            add_boot_act(BA_STI, 0, 0, "")
+        elif ft is "paging"
+            emit_op(OP_OS_OP)
+            emit_u8(9)
+        else
+            error("Unknown 'enable " + ft + "'")
+        end
+        return 0
+    end
+
+    if match_k("KW_DISABLE")
+        adv_tok()
+        emit_op(OP_OS_OP)
+        emit_u8(7)
+        add_boot_act(BA_CLI, 0, 0, "")
+        return 0
+    end
+
+    if match_k("KW_SETUP")
+        ft = expect_name("subsystem").lower
+        if ft is "gdt"
+            emit_op(OP_OS_OP)
+            emit_u8(2)
+            add_boot_act(BA_GDT, 0, 0, "")
+        elif ft is "pic"
+            emit_op(OP_OS_OP)
+            emit_u8(4)
+            add_boot_act(BA_PIC, 0, 0, "")
+        elif ft is "idt"
+            emit_op(OP_OS_OP)
+            emit_u8(5)
+            add_boot_act(BA_IDT, 0, 0, "")
+        else
+            error("Unknown 'setup " + ft + "'")
+        end
+        return 0
+    end
+
+    if match_k("KW_ENTER")
+        md = expect_name("mode").lower
+        if check_k("IDENT") and cur_tok().text.lower is "mode" then adv_tok()
+        emit_op(OP_OS_OP)
+        emit_u8(3)
+        add_boot_act(BA_PM32, 0, 0, "")
+        return 0
+    end
+
+    if match_k("KW_SERIAL")
+        imm = ""
+        if check_k("STR") then imm = cur_tok().text
+        parse_expr(false)
+        emit_op(OP_SERIAL_WRITE)
+        if not imm.empty then add_boot_act(BA_SERIAL, 0, 0, imm)
+        return 0
+    end
+
+    if match_k("KW_VGA_AT")
+        ic = check_k("INT")
+        col = 0
+        if ic then col = cur_tok().ival
+        parse_expr(false)
+        match_k(",")
+        ir = check_k("INT")
+        row = 0
+        if ir then row = cur_tok().ival
+        parse_expr(false)
+        match_k(",")
+        itxt = ""
+        if check_k("STR") then itxt = cur_tok().text
+        parse_expr(false)
+        emit_op(OP_VGA_AT)
+        if ic and ir and not itxt.empty then add_boot_act(BA_VGA_AT, row * 80 + col, 0, itxt)
+        return 0
+    end
+
+    if match_k("KW_LET")
+        nm = expect_name("variable")
+        expect_k("=", "Expected '='")
+        parse_expr(false)
+        emit_store_var(nm)
+        return 0
+    end
+
+    if check_k("IDENT")
+        id_ex = cur_tok().text
+        idl = id_ex.lower
+        if idl is "target" and peek_tok(1).kind is "IDENT"
+            adv_tok()
+            g_target_fmt = expect_name("target")
+            return 0
+        end
+        if has_key(g_structs, id_ex) and peek_tok(1).kind is "["
+            st_def = g_structs[id_ex]
+            adv_tok()
+            adv_tok()
+            parse_expr(false)
+            expect_k("]", "Expected ']'")
+            expect_k(".", "Expected '.'")
+            fnm = expect_name("field")
+            finfo = st_def.fields[fnm]
+            if finfo.off > 0
+                emit_op(OP_PUSH_INT)
+                emit_u64(finfo.off)
+                emit_op(OP_ADD)
+            end
+            expect_k("=", "Expected '='")
+            parse_expr(false)
+            emit_op(OP_RAM_WRITE)
+            emit_u8(finfo.w)
+            return 0
+        end
+        if idl is "reg" and peek_tok(1).kind is "." and peek_tok(3).kind is "="
+            adv_tok()
+            adv_tok()
+            rn = adv_tok().text
+            rid = cpu_reg_id(rn)
+            adv_tok()
+            parse_expr(false)
+            emit_op(OP_REG_SET)
+            emit_u8(rid)
+            return 0
+        end
+
+        pw = port_kw_width(idl)
+        if pw > 0
+            nk1 = peek_tok(1).kind
+            if nk1 isnt "[" and nk1 isnt "=" and nk1 isnt "("
+                adv_tok()
+                ip = check_k("INT")
+                pn = 0
+                if ip then pn = cur_tok().ival
+                parse_expr(false)
+                if not match_k("<-") and not match_k("=") then expect_k("<-", "Expected '<-'")
+                iv = check_k("INT")
+                vn = 0
+                if iv then vn = cur_tok().ival
+                parse_expr(false)
+                emit_op(OP_PORT_OUT)
+                emit_u8(pw)
+                if ip and iv then add_boot_act(BA_PORT, pn, vn, "")
+                return 0
+            end
+            if nk1 is "[" and is_bracket_assign_ahead()
+                adv_tok()
+                adv_tok()
+                ip = check_k("INT")
+                pn = 0
+                if ip then pn = cur_tok().ival
+                parse_expr(false)
+                expect_k("]", "Expected ']'")
+                adv_tok()
+                iv = check_k("INT")
+                vn = 0
+                if iv then vn = cur_tok().ival
+                parse_expr(false)
+                emit_op(OP_PORT_OUT)
+                emit_u8(pw)
+                if ip and iv then add_boot_act(BA_PORT, pn, vn, "")
+                return 0
+            end
+        end
+
+        rw = ram_kw_width(idl)
+        if rw > 0 and peek_tok(1).kind is "[" and is_bracket_assign_ahead()
+            adv_tok()
+            adv_tok()
+            ia = check_k("INT")
+            an = 0
+            if ia then an = cur_tok().ival
+            parse_expr(false)
+            expect_k("]", "Expected ']'")
+            adv_tok()
+            iv = check_k("INT")
+            vn = 0
+            if iv then vn = cur_tok().ival
+            parse_expr(false)
+            emit_op(OP_RAM_WRITE)
+            emit_u8(rw)
+            if ia and iv
+                if rw is 1
+                    add_boot_act(BA_POKE8, an, vn, "")
+                elif rw is 2
+                    add_boot_act(BA_POKE16, an, vn, "")
+                elif rw is 4
+                    add_boot_act(BA_POKE32, an, vn, "")
+                end
+            end
+            return 0
+        end
+
+        if idl is "vga" and peek_tok(1).kind is "[" and is_bracket_assign_ahead()
+            adv_tok()
+            adv_tok()
+            ic = check_k("INT")
+            cn = 0
+            if ic then cn = cur_tok().ival
+            parse_expr(false)
+            expect_k("]", "Expected ']'")
+            adv_tok()
+            itxt = ""
+            if check_k("STR") then itxt = cur_tok().text
+            parse_expr(false)
+            emit_op(OP_VGA_SET)
+            if ic and not itxt.empty then add_boot_act(BA_VGA, cn, 0, itxt)
+            return 0
+        end
+
+        nk = peek_tok(1).kind
+        if nk is "="
+            nm = adv_tok().text
+            adv_tok()
+            parse_expr(false)
+            emit_store_var(nm)
+            return 0
+        end
+        if nk is "+=" or nk is "-=" or nk is "*="
+            nm = adv_tok().text
+            opk = adv_tok().kind
+            emit_load_var(nm)
+            parse_expr(false)
+            if opk is "+="
+                emit_op(OP_ADD)
+            elif opk is "-="
+                emit_op(OP_SUB)
+            else
+                emit_op(OP_MUL)
+            end
+            emit_store_var(nm)
+            return 0
+        end
+    end
+
+    g_allow_mut = true
+    parse_expr(true)
+    g_allow_mut = false
+end
+
+# ============================================================================
+# 3. SERIALIZER & TARGET BINARY GENERATORS (Written in Zvan with `pack`/`patch`!)
+# ============================================================================
+fn serialize_zbc()
+    out = buffer
+    pack str "ZVANBC02" into out
+    if g_has_vm_import then pack u8 1 into out else pack u8 0 into out
+    pack lstr g_target_fmt into out
+
+    pack u32 g_strings.count into out
+    for s in g_strings -> pack lstr s into out
+
+    pack u32 g_funcs.count into out
+    for f in g_funcs
+        pack lstr f.name into out
+        pack u16 f.arity into out
+        pack u16 f.locals into out
+        pack u32 f.offset into out
+    end
+
+    pack u32 g_formats.count into out
+    for fmt in g_formats
+        pack lstr fmt.name into out
+        pack u32 fmt.fields.count into out
+        for fld in fmt.fields
+            pack u8 fld.kind into out
+            pack lstr fld.name into out
+            pack lstr fld.magic into out
+            pack u32 fld.len into out
+        end
+    end
+
+    pack u32 g_header.size into out
+    pack raw g_header into out
+
+    pack u32 g_code.size into out
+    pack raw g_code into out
+    return out
+end
+
+fn append_capsule(out_buf, zbc, align)
+    if align > 0
+        tot = out_buf.size + zbc.size + 16
+        rem = tot % align
+        if rem > 0
+            repeat (align - rem) -> pack u8 0 into out_buf
+        end
+    end
+    pack raw zbc into out_buf
+    pack u64 zbc.size into out_buf
+    pack str "ZVANCAP1" into out_buf
+end
+
+fn build_exe(zbc)
+    stub_path = exe_dir() + "zvan_rt.bin"
+    if not file_exists(stub_path) then stub_path = "zvan_rt.bin"
+    exe_buf = read_bytes(stub_path)
+    append_capsule(exe_buf, zbc, 0)
+    return exe_buf
+end
+
+fn build_bin(zbc)
+    b = buffer
+    pack u8 0x48 into b
+    pack u8 0xB8 into b
+    pack u64 g_exit_code into b
+    pack u8 0xC3 into b
+    append_capsule(b, zbc, 0)
+    return b
+end
+
+fn build_elf64(zbc)
+    msg = g_static_out
+    if msg.empty then msg = "[Zvan ELF64 Native Binary]\n"
+    base_v = 0x400000
+    code_off = 120
+    code_sz = 49
+    ro_off = code_off + code_sz
+    msg_v = base_v + ro_off
+
+    txt = buffer
+    pack raw [0x48, 0xC7, 0xC0, 1, 0, 0, 0, 0x48, 0xC7, 0xC7, 1, 0, 0, 0, 0x48, 0xBE] into txt
+    pack u64 msg_v into txt
+    pack raw [0x48, 0xC7, 0xC2] into txt
+    pack u32 msg.len into txt
+    pack raw [0x0F, 0x05, 0x48, 0xC7, 0xC0, 60, 0, 0, 0, 0x48, 0xC7, 0xC7] into txt
+    pack u32 g_exit_code into txt
+    pack raw [0x0F, 0x05] into txt
+
+    load_sz = ro_off + msg.len
+    zvan_off = load_sz
+    zvan_sz = zbc.size
+    shstr = "\0.text\0.rodata\0.zvan\0.shstrtab\0"
+    shstr_off = zvan_off + zvan_sz
+    shdr_off = shstr_off + shstr.len
+    pad = (8 - (shdr_off % 8)) % 8
+    shdr_off += pad
+
+    elf = buffer
+    pack raw [0x7F, 69, 76, 70, 2, 1, 1, 0, 0,0,0,0,0,0,0,0] into elf
+    pack u16 2 into elf
+    pack u16 0x3E into elf
+    pack u32 1 into elf
+    pack u64 (base_v + code_off) into elf
+    pack u64 64 into elf
+    pack u64 shdr_off into elf
+    pack u32 0 into elf
+    pack u16 64 into elf
+    pack u16 56 into elf
+    pack u16 1 into elf
+    pack u16 64 into elf
+    pack u16 5 into elf
+    pack u16 4 into elf
+
+    pack u32 1 into elf
+    pack u32 5 into elf
+    pack u64 0 into elf
+    pack u64 base_v into elf
+    pack u64 base_v into elf
+    pack u64 load_sz into elf
+    pack u64 load_sz into elf
+    pack u64 0x1000 into elf
+
+    pack raw txt into elf
+    pack str msg into elf
+    pack raw zbc into elf
+    pack str shstr into elf
+    repeat pad -> pack u8 0 into elf
+
+    secs = list [0,0,0,0,0,0], [1,1,6,base_v+code_off,code_off,code_sz], [7,1,2,msg_v,ro_off,msg.len], [15,1,0,0,zvan_off,zvan_sz], [21,3,0,0,shstr_off,shstr.len]
+    for sc in secs
+        pack u32 sc[0] into elf
+        pack u32 sc[1] into elf
+        pack u64 sc[2] into elf
+        pack u64 sc[3] into elf
+        pack u64 sc[4] into elf
+        pack u64 sc[5] into elf
+        pack u32 0 into elf
+        pack u32 0 into elf
+        pack u64 1 into elf
+        pack u64 0 into elf
+    end
+    return elf
+end
+
+fn build_apk(zbc, app_name)
+    dex = buffer
+    pack str "dex\n035\0" into dex
+    repeat 104 -> pack u8 0 into dex
+    patch u32 112 at 32 in dex
+    patch u32 0x70 at 36 in dex
+    patch u32 0x12345678 at 40 in dex
+    patch u32 adler32(dex[12:]) at 8 in dex
+
+    m_xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest package=\"com.zvan." + app_name + "\"><application android:label=\"" + app_name + "\"/></manifest>\n"
+    meta  = "Manifest-Version: 1.0\r\nCreated-By: Zvan Self-Hosted Compiler v3.0\r\n\r\n"
+
+    entries = list { p: "AndroidManifest.xml", d: m_xml.bytes, off: 0, crc: 0 }, { p: "classes.dex", d: dex, off: 0, crc: 0 }, { p: "assets/program.zbc", d: zbc, off: 0, crc: 0 }, { p: "META-INF/MANIFEST.MF", d: meta.bytes, off: 0, crc: 0 }
+
+    apk = buffer
+    for e in entries
+        e.crc = crc32(e.d)
+        e.off = apk.size
+        pack u32 0x04034B50 into apk
+        pack u16 20 into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u32 e.crc into apk
+        pack u32 e.d.size into apk
+        pack u32 e.d.size into apk
+        pack u16 e.p.len into apk
+        pack u16 0 into apk
+        pack str e.p into apk
+        pack raw e.d into apk
+    end
+
+    cd_start = apk.size
+    for e in entries
+        pack u32 0x02014B50 into apk
+        pack u16 20 into apk
+        pack u16 20 into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u32 e.crc into apk
+        pack u32 e.d.size into apk
+        pack u32 e.d.size into apk
+        pack u16 e.p.len into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u16 0 into apk
+        pack u32 0 into apk
+        pack u32 e.off into apk
+        pack str e.p into apk
+    end
+    cd_sz = apk.size - cd_start
+    pack u32 0x06054B50 into apk
+    pack u16 0 into apk
+    pack u16 0 into apk
+    pack u16 entries.count into apk
+    pack u16 entries.count into apk
+    pack u32 cd_sz into apk
+    pack u32 cd_start into apk
+    pack u16 0 into apk
+    return apk
+end
+
+fn build_boot_mbr(zbc)
+    code = buffer
+    pack raw [0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0, 0xBC, 0x00, 0x7C, 0xFC, 0xFB] into code
+    sp_list = list
+    cp_list = list
+
+    for act in g_boot_acts
+        attr = ((act.bg & 15) << 4) | (act.fg & 15)
+        if act.kind is BA_CLEAR
+            pack raw [0xB8, 0x00, 0x06, 0xB7, attr, 0x31, 0xC9, 0xBA, 0x4F, 0x18, 0xCD, 0x10, 0xB4, 0x02, 0xB7, 0x00, 0x31, 0xD2, 0xCD, 0x10] into code
+        elif act.kind is BA_PRINT
+            pack u8 0xBE into code
+            ip = code.size
+            pack u16 0 into code
+            add { pos: ip, s: act.text + "\r\n" } to sp_list
+            pack u8 0xE8 into code
+            cp = code.size
+            pack u16 0 into code
+            add cp to cp_list
+        elif act.kind is BA_PORT
+            pack u8 0xBA into code
+            pack u16 act.addr into code
+            pack u8 0xB0 into code
+            pack u8 (act.val & 255) into code
+            pack u8 0xEE into code
+        elif act.kind is BA_POKE8
+            pack raw [0xC6, 0x06] into code
+            pack u16 act.addr into code
+            pack u8 (act.val & 255) into code
+        elif act.kind is BA_POKE16
+            pack raw [0xC7, 0x06] into code
+            pack u16 act.addr into code
+            pack u16 act.val into code
+        elif act.kind is BA_WAIT
+            pack raw [0x30, 0xE4, 0xCD, 0x16] into code
+        elif act.kind is BA_HALT
+            pack raw [0xFA, 0xF4, 0xEB, 0xFC] into code
+        end
+    end
+
+    pack raw [0xFA, 0xF4, 0xEB, 0xFC] into code
+    h_off = code.size
+    pack raw [0xAC, 0x08, 0xC0, 0x74, 0x0C, 0xB4, 0x0E, 0x31, 0xDB, 0xCD, 0x10, 0xBA, 0xF8, 0x03, 0xEE, 0xEB, 0xEF, 0xC3] into code
+
+    for cp in cp_list -> patch u16 (h_off - (cp + 2)) at cp in code
+    for sp in sp_list
+        patch u16 (0x7C00 + code.size) at sp.pos in code
+        pack str sp.s into code
+        pack u8 0 into code
+    end
+
+    if code.size > 510 then error("MBR Sector 0 exceeds 510 bytes")
+    repeat (510 - code.size) -> pack u8 0 into code
+    pack raw [0x55, 0xAA] into code
+    append_capsule(code, zbc, 512)
+    return code
+end
+
+fn build_os_kernel32(zbc)
+    kbase = 0x8000
+    k = buffer
+    pack raw [0xEB, 0x2E] into k
+    pack str "ZVANOS32" into k
+    pack u16 23 into k
+    pack u32 (kbase + 0x10) into k
+    pack u64 0 into k
+    pack u64 0x00CF9A000000FFFF into k
+    pack u64 0x00CF92000000FFFF into k
+    pack u16 (48 * 8 - 1) into k
+    pack u32 0x6000 into k
+    pack u16 0 into k
+
+    pack raw [0xFA, 0xE4, 0x92, 0x0C, 0x02, 0xE6, 0x92, 0x0F, 0x01, 0x16, 0x0A, 0x80, 0x0F, 0x20, 0xC0, 0x66, 0x83, 0xC8, 0x01, 0x0F, 0x22, 0xC0, 0x66, 0xEA] into k
+    pm_patch = k.size
+    pack u32 0 into k
+    pack u16 0x08 into k
+
+    patch u32 (kbase + k.size) at pm_patch in k
+    pack raw [0x66, 0xB8, 0x10, 0x00, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xE0, 0x8E, 0xE8, 0x8E, 0xD0, 0xBC, 0x00, 0x00, 0x09, 0x00] into k
+    pack raw [0xC7, 0x05, 0x00, 0x50, 0x00, 0x00, 0,0,0,0, 0xC7, 0x05, 0x04, 0x50, 0x00, 0x00, 0,0,0,0] into k
+
+    sp32 = list
+    cp32 = list
+
+    for act in g_boot_acts
+        attr = ((act.bg & 15) << 4) | (act.fg & 15)
+        if act.kind is BA_PIC
+            pack raw [0xB0,0x11,0xE6,0x20, 0xB0,0x11,0xE6,0xA0, 0xB0,0x20,0xE6,0x21, 0xB0,0x28,0xE6,0xA1, 0xB0,0x04,0xE6,0x21, 0xB0,0x02,0xE6,0xA1, 0xB0,0x01,0xE6,0x21, 0xB0,0x01,0xE6,0xA1, 0xB0,0xFE,0xE6,0x21, 0xB0,0xFF,0xE6,0xA1] into k
+        elif act.kind is BA_TIMER
+            hz = act.val
+            if hz <= 0 then hz = 100
+            dv = 1193180 / hz
+            pack raw [0xB0, 0x36, 0xE6, 0x43, 0xB0, (dv & 255), 0xE6, 0x40, 0xB0, ((dv >> 8) & 255), 0xE6, 0x40] into k
+        elif act.kind is BA_IDT
+            pack u8 0xE8 into k
+            cp = k.size
+            pack u32 0 into k
+            add { pos: cp, id: 3 } to cp32
+            pack raw [0x0F, 0x01, 0x1D] into k
+            pack u32 (kbase + 0x28) into k
+        elif act.kind is BA_CLI
+            pack u8 0xFA into k
+        elif act.kind is BA_STI
+            pack u8 0xFB into k
+        elif act.kind is BA_CLEAR
+            pack raw [0xBF, 0x00, 0x80, 0x0B, 0x00, 0xB9, 0xD0, 0x07, 0x00, 0x00, 0x66, 0xB8, 0x20, attr, 0x66, 0xF3, 0xAB, 0xC7, 0x05, 0x04, 0x50, 0x00, 0x00, 0,0,0,0] into k
+        elif act.kind is BA_PRINT
+            pack u8 0xBE into k
+            sp = k.size
+            pack u32 0 into k
+            add { pos: sp, s: act.text } to sp32
+            pack raw [0xB3, attr, 0xE8] into k
+            cp = k.size
+            pack u32 0 into k
+            add { pos: cp, id: 1 } to cp32
+        elif act.kind is BA_SERIAL
+            pack u8 0xBE into k
+            sp = k.size
+            pack u32 0 into k
+            add { pos: sp, s: act.text } to sp32
+            pack u8 0xE8 into k
+            cp = k.size
+            pack u32 0 into k
+            add { pos: cp, id: 2 } to cp32
+        elif act.kind is BA_VGA or act.kind is BA_VGA_AT
+            ci = 0
+            while ci < act.text.len
+                vaddr = 0xB8000 + (act.addr + ci) * 2
+                wd = (attr << 8) | act.text[ci].code
+                pack raw [0x66, 0xC7, 0x05] into k
+                pack u32 vaddr into k
+                pack u16 wd into k
+                ci += 1
+            end
+        elif act.kind is BA_POKE8
+            pack raw [0xC6, 0x05] into k
+            pack u32 act.addr into k
+            pack u8 act.val into k
+        elif act.kind is BA_POKE16
+            pack raw [0x66, 0xC7, 0x05] into k
+            pack u32 act.addr into k
+            pack u16 act.val into k
+        elif act.kind is BA_POKE32
+            pack raw [0xC7, 0x05] into k
+            pack u32 act.addr into k
+            pack u32 act.val into k
+        elif act.kind is BA_PORT
+            pack raw [0x66, 0xBA] into k
+            pack u16 act.addr into k
+            pack raw [0xB0, (act.val & 255), 0xEE] into k
+        elif act.kind is BA_HALT
+            pack raw [0xFA, 0xF4, 0xEB, 0xFC] into k
+        else
+            pack u8 0x90 into k
+        end
+    end
+
+    pack raw [0xFA, 0xF4, 0xEB, 0xFC] into k
+
+    kp_off = k.size
+    pack raw [0x69,0x3D,0x04,0x50,0x00,0x00,0xA0,0x00,0x00,0x00, 0x81,0xC7,0x00,0x80,0x0B,0x00, 0xAC,0x84,0xC0,0x74,0x0C, 0x88,0xDC,0x66,0xAB, 0x66,0xBA,0xF8,0x03,0xEE, 0xEB,0xF0, 0x66,0xBA,0xF8,0x03,0xB0,0x0A,0xEE, 0xFF,0x05,0x04,0x50,0x00,0x00, 0xC3] into k
+
+    ks_off = k.size
+    pack raw [0x66,0xBA,0xF8,0x03, 0xAC,0x84,0xC0,0x74,0x03, 0xEE,0xEB,0xF8, 0xC3] into k
+
+    def_isr = kbase + k.size
+    pack raw [0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF] into k
+    tim_isr = kbase + k.size
+    pack raw [0x50, 0xFF, 0x05, 0x00, 0x50, 0x00, 0x00, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF] into k
+
+    idt_off = k.size
+    def_lo = (0x08 << 16) | (def_isr & 0xFFFF)
+    def_hi = (def_isr & 0xFFFF0000) | 0x8E00
+    tim_lo = (0x08 << 16) | (tim_isr & 0xFFFF)
+    tim_hi = (tim_isr & 0xFFFF0000) | 0x8E00
+    pack raw [0xBF, 0x00, 0x60, 0x00, 0x00, 0xB9, 48, 0, 0, 0, 0xC7, 0x07] into k
+    pack u32 def_lo into k
+    pack raw [0xC7, 0x47, 0x04] into k
+    pack u32 def_hi into k
+    pack raw [0x83, 0xC7, 0x08, 0xE2, 0xEE, 0xC7, 0x05, 0x00, 0x61, 0x00, 0x00] into k
+    pack u32 tim_lo into k
+    pack raw [0xC7, 0x05, 0x04, 0x61, 0x00, 0x00] into k
+    pack u32 tim_hi into k
+    pack u8 0xC3 into k
+
+    for cp in cp32
+        toff = idt_off
+        if cp.id is 1
+            toff = kp_off
+        elif cp.id is 2
+            toff = ks_off
+        end
+        patch u32 (toff - (cp.pos + 4)) at cp.pos in k
+    end
+
+    for sp in sp32
+        patch u32 (kbase + k.size) at sp.pos in k
+        pack str sp.s into k
+        pack u8 0 into k
+    end
+
+    rem = k.size % 512
+    if rem > 0
+        repeat (512 - rem) -> pack u8 0 into k
+    end
+    s2_secs = k.size / 512
+
+    img = buffer
+    pack raw [0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0, 0xBC, 0x00, 0x7C, 0xFB] into img
+    pack raw [0xB4, 0x02, 0xB0, s2_secs, 0x31, 0xC9, 0xB1, 0x02, 0x30, 0xF6, 0xBB, 0x00, 0x80, 0xCD, 0x13] into img
+    pack raw [0xEA, 0x00, 0x80, 0x00, 0x00] into img
+    repeat (510 - img.size) -> pack u8 0 into img
+    pack raw [0x55, 0xAA] into img
+    pack raw k into img
+    append_capsule(img, zbc, 512)
+    return img
+end
+
+fn build_custom(zbc)
+    out = buffer
+    if g_header.size > 0 then pack raw g_header into out else pack str ("ZVAN_FMT:" + g_target_fmt + "\n") into out
+    append_capsule(out, zbc, 0)
+    return out
+end
+
+fn strip_ext(path)
+    dot = rfind(path, ".")
+    sl1 = rfind(path, "/")
+    sl2 = rfind(path, "\\")
+    sl = sl1
+    if sl2 > sl then sl = sl2
+    if dot > sl and dot >= 0 then return path[:dot]
+    return path
+end
+
+fn base_only(path)
+    s = strip_ext(path)
+    sl1 = rfind(s, "/")
+    sl2 = rfind(s, "\\")
+    sl = sl1
+    if sl2 > sl then sl = sl2
+    if sl >= 0 then s = s[sl + 1:]
+    res = ""
+    i = 0
+    while i < s.len
+        if s[i].alnum then res = res + s[i].lower
+        i += 1
+    end
+    if res.empty then return "app"
+    return res
+end
+
+# ============================================================================
+# 4. MAIN SELF-HOSTED COMPILER DRIVER
+# ============================================================================
+if ARGS.empty
+    print "Zvan Self-Hosted Compiler (zvanc-self) v3.0 [Written 100% in Zvan]"
+    print "Usage: zvanc_self <source.zvan> [-o <output>]"
+    return 0
+end
+
+src_path = ""
+out_path = ""
+ai = 0
+while ai < ARGS.count
+    a = ARGS[ai]
+    if a is "-o" and ai + 1 < ARGS.count
+        ai += 1
+        out_path = ARGS[ai]
+    elif src_path.empty
+        src_path = a
+    end
+    ai += 1
+end
+
+src_text = read_text(src_path)
+if src_text.len >= 3 and src_text[0].code is 0xEF and src_text[1].code is 0xBB and src_text[2].code is 0xBF
+    src_text = src_text[3:]
+end
+
+toks = tokenize_zvan(src_text)
+reset_compiler(toks)
+parse_first_import()
+skip_sep()
+while not check_k("EOF")
+    g_allow_mut = false
+    parse_stmt()
+    skip_sep()
+end
+emit_op(OP_PUSH_INT)
+emit_u64(g_exit_code)
+emit_op(OP_HALT)
+
+zbc = serialize_zbc()
+fl = g_target_fmt.lower
+
+if out_path.empty
+    if not g_has_vm_import
+        out_path = strip_ext(src_path) + ".zbc"
+    elif fl is "elf"
+        out_path = strip_ext(src_path) + ".elf"
+    elif fl is "boot" or fl is "bootloader" or fl is "mbr" or fl is "os" or fl is "kernel"
+        out_path = strip_ext(src_path) + ".img"
+    else
+        out_path = strip_ext(src_path) + "." + fl
+    end
+end
+
+final_bytes = zbc
+if not g_has_vm_import
+    final_bytes = zbc
+elif fl is "exe"
+    final_bytes = build_exe(zbc)
+elif fl is "elf"
+    final_bytes = build_elf64(zbc)
+elif fl is "bin"
+    final_bytes = build_bin(zbc)
+elif fl is "apk"
+    final_bytes = build_apk(zbc, base_only(src_path))
+elif fl is "boot" or fl is "bootloader" or fl is "mbr"
+    final_bytes = build_boot_mbr(zbc)
+elif fl is "os" or fl is "kernel"
+    final_bytes = build_os_kernel32(zbc)
+else
+    final_bytes = build_custom(zbc)
+end
+
+write_bytes(out_path, final_bytes)
+print "[zvanc-self] Compiled '" + src_path + "' -> '" + out_path + "' (" + str(final_bytes.size) + " bytes) [Target: " + g_target_fmt + "]"

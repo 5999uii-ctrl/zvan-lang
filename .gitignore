@@ -1,0 +1,24 @@
+# Compiled executables & runtime binaries
+*.exe
+*.bin
+*.elf
+*.zbc
+*.img
+*.efi
+*.apk
+*.wasm
+*.zcard
+*.sav
+*.o
+*.obj
+
+# Build & temporary directories/files
+build/
+release/
+D9/
+examples/_*
+*.zcapsule
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
