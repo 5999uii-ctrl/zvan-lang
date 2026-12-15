@@ -1,0 +1,21 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# Zvan v14.1 Pure Native (!VM.!GC) Speed Benchmark (same workload as bench_vm.zvan)
+fn fib(n)
+    if n <= 1
+        return n
+    end
+    return fib(n - 1) + fib(n - 2)
+end
+
+t0 = rdtsc()
+r1 = fib(25)
+s = 0
+i = 0
+while i < 200000
+    s = s + i
+    i = i + 1
+end
+t1 = rdtsc()
+print "fib(25) =", r1, "| loop_sum =", s, "| cycles =", (t1 - t0)
+return 0
