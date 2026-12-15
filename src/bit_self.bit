@@ -1,0 +1,4313 @@
+# ==============================================================================
+# BIT SELF-HOSTED ASSEMBLER (v1.0) — Written 100% in Pure Roman Urdu BIT!
+# Zero C++! Zero Zvan! Zero NASM! Zero GCC! Zero VM! Zero GC!
+#
+# Assembles `.bit` (Pure Roman Urdu x86-64 Assembly) -> Standalone PE64 `.exe`
+# or raw x86-64 `.bin` machine code — AND ASSEMBLES ITSELF TO A FIXED POINT!
+#
+# Usage:
+#   bit_self.exe <input.bit> [-o <output.exe>] [--bin]
+# ==============================================================================
+
+# Permanent Arena Base Pointer: reg14 (r15) = 1 MB zeroed flat RAM via ram_lo
+# Offsets inside [reg14 + off]:
+#   +0   : codeLen         +8   : rdataLen        +16  : lblCount
+#   +24  : passNum         +32  : lineNum         +40  : errCount
+#   +48  : binMode         +56  : tokCount        +64  : hasStrLit
+#   +72  : strLitLen       +80  : srcSize
+#   +88  : OFF_PRINT_STR   +96  : OFF_PRINT_I64   +104 : OFF_VALLOC
+#   +112 : OFF_READ_FILE   +120 : OFF_WRITE_FILE  +128 : OFF_GET_ARG
+#   +136 : OFF_USER_MAIN   +144 : intValid        +152 : memBase
+#   +160 : memDisp         +168 : memNextTok
+#   +176 : rfFailJmp / scratch0   +184 : wfFailJmp / scratch1
+#   +192..+320 : ga patch offsets
+#   +0x0400 : IN_PATH (1KB)       +0x0800 : OUT_PATH (1KB)
+#   +0x0C00 : ARG_TMP (1KB)       +0x1000 : TOK_BUF (32 * 64B = 2KB)
+#   +0x1800 : STR_TMP (1KB)       +0x2000 : LBL_TABLE (1024 * 48B = 48KB)
+#   +0x10000: SRC_BUF (192KB)     +0x40000: RDATA_BUF (32KB)
+#   +0x50000: CODE_BUF (64KB)     +0x60000: PE_BUF (256KB)
+
+# ==================== MAIN ENTRY ====================
+reg1 ma 4194304 rakho
+ram_lo reg1
+reg14 ma reg1 rakho
+
+bulao fn_parse_cli
+reg1 aur 0 ka muqabla karo
+agar barabar nahi to jao main_have_args
+    lafz "Bit Self-Hosted Assembler v1.0 (Written 100% in Pure Roman Urdu Bit!)" dikhao
+    lafz "Usage: bit_self.exe <program.bit> [-o <output.exe>] [--bin]" dikhao
+    khatam 0
+
+nishan main_have_args:
+# Read source file: file_parho(IN_PATH, SRC_BUF, 196608)
+reg1 ma [reg14 + 0x0400] ka address rakho
+reg2 ma [reg14 + 0x080000] ka address rakho
+reg3 ma 2097152 rakho
+file_parho reg1, reg2, reg3
+reg1 aur 0 ka muqabla karo
+agar bara ya barabar to jao main_read_ok
+    lafz "[Bit-Self Error] Input file nahi khul saki!" dikhao
+    khatam 1
+
+nishan main_read_ok:
+[reg14 + 80] ma reg1 rakho
+
+# Pass 1: Collect labels & calculate exact offsets
+reg1 ma 1 rakho
+bulao fn_run_pass
+
+# Pass 2: Emit exact x86-64 machine code
+reg1 ma 2 rakho
+bulao fn_run_pass
+
+reg1 ma [reg14 + 40] rakho
+reg1 aur 0 ka muqabla karo
+agar barabar to jao main_no_err
+    lafz "[Bit-Self] Assembly errors:" dikhao
+    reg1 dikhao
+    khatam 1
+
+nishan main_no_err:
+reg1 ma [reg14 + 48] rakho
+reg1 aur 1 ka muqabla karo
+agar barabar to jao main_write_bin
+
+# PE64 .exe mode
+bulao fn_write_pe64
+reg3 ma reg1 rakho
+reg1 ma [reg14 + 0x0800] ka address rakho
+reg2 ma [reg14 + 0x320000] ka address rakho
+file_likho reg1, reg2, reg3
+reg1 aur 0 ka muqabla karo
+agar bara ya barabar to jao main_pe_ok
+    lafz "[Bit-Self Error] Output .exe file nahi likh saka!" dikhao
+    khatam 1
+
+nishan main_pe_ok:
+lafz "[Bit-Self] Assembled Native PE64 .exe (100% Self-Hosted Bit!), bytes:" dikhao
+reg1 dikhao
+khatam 0
+
+nishan main_write_bin:
+reg1 ma [reg14 + 0x0800] ka address rakho
+reg2 ma [reg14 + 0x2A0000] ka address rakho
+reg3 ma [reg14 + 0] rakho
+file_likho reg1, reg2, reg3
+lafz "[Bit-Self] Assembled Raw x86-64 .bin, bytes:" dikhao
+reg1 dikhao
+khatam 0
+
+# ==================== LOW-LEVEL CODE EMITTERS ====================
+# fn_emit8(reg1 = byte) — preserves all regs
+nishan fn_emit8:
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg2 ma [reg14 + 0] rakho
+    reg2 aur 524280 ka muqabla karo
+    agar chota to jao emit8_ok
+        reg3 ma [reg14 + 40] rakho
+        reg3 ma 1 joro
+        [reg14 + 40] ma reg3 rakho
+        jao emit8_done
+    nishan emit8_ok:
+    reg3 ma [reg14 + 24] rakho
+    reg3 aur 2 ka muqabla karo
+    agar barabar nahi to jao emit8_inc
+        reg3 ma [reg14 + 0x2A0000] ka address rakho
+        reg3 ma reg2 joro
+        [reg3] ma byte reg1 rakho
+    nishan emit8_inc:
+    reg2 ma 1 joro
+    [reg14 + 0] ma reg2 rakho
+    nishan emit8_done:
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    wapas jao
+
+# fn_emit32(reg1 = dword)
+nishan fn_emit32:
+    stack par reg1 rakho
+    bulao fn_emit8
+    reg1 ko 8 dayen khiskao
+    bulao fn_emit8
+    reg1 ko 8 dayen khiskao
+    bulao fn_emit8
+    reg1 ko 8 dayen khiskao
+    bulao fn_emit8
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit64(reg1 = qword)
+nishan fn_emit64:
+    stack par reg1 rakho
+    bulao fn_emit32
+    reg1 ko 32 dayen khiskao
+    bulao fn_emit32
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit_rex(reg1=w, reg2=r, reg3=b)
+nishan fn_emit_rex:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg1 ko 3 bayen khiskao
+    reg2 ko 2 bayen khiskao
+    reg1 ya_bit reg2 karo
+    reg1 ya_bit reg3 karo
+    reg2 ma 0x40 rakho
+    reg1 ya_bit reg2 karo
+    bulao fn_emit8
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit_modrm(reg1=mod, reg2=reg, reg3=rm)
+nishan fn_emit_modrm:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg1 ko 6 bayen khiskao
+    reg2 ko 3 bayen khiskao
+    reg1 ya_bit reg2 karo
+    reg1 ya_bit reg3 karo
+    bulao fn_emit8
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit_call_iat(reg1 = iatRva)
+nishan fn_emit_call_iat:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    reg2 ma [reg14 + 0] rakho
+    reg2 ma 0x1006 joro
+    reg1 sa reg2 ghatao
+    stack par reg1 rakho
+    reg1 ma 0xFF rakho
+    bulao fn_emit8
+    reg1 ma 0x15 rakho
+    bulao fn_emit8
+    stack sa reg1 nikalo
+    bulao fn_emit32
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit_lea_rip(reg1 = regId, reg2 = targetRva)
+nishan fn_emit_lea_rip:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    reg4 ma reg1 rakho
+    # disp = targetRva - (0x1000 + codeLen + 7)
+    reg3 ma [reg14 + 0] rakho
+    reg3 ma 0x1007 joro
+    reg2 sa reg3 ghatao
+    # REX(1, (regId>>3)&1, 0)
+    reg1 ma 1 rakho
+    stack par reg2 rakho
+    reg2 ma reg4 rakho
+    reg2 ko 3 dayen khiskao
+    reg3 ma 0 rakho
+    bulao fn_emit_rex
+    reg1 ma 0x8D rakho
+    bulao fn_emit8
+    reg1 ma 0 rakho
+    reg2 ma reg4 rakho
+    reg3 ma 7 rakho
+    reg2 aur_bit reg3 karo
+    reg3 ma 5 rakho
+    bulao fn_emit_modrm
+    stack sa reg1 nikalo
+    bulao fn_emit32
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit_call_off(reg1 = targetOff)
+nishan fn_emit_call_off:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    reg2 ma [reg14 + 0] rakho
+    reg2 ma 5 joro
+    reg1 sa reg2 ghatao
+    stack par reg1 rakho
+    reg1 ma 0xE8 rakho
+    bulao fn_emit8
+    stack sa reg1 nikalo
+    bulao fn_emit32
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit_jmp_off(reg1 = targetOff)
+nishan fn_emit_jmp_off:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    reg2 ma [reg14 + 0] rakho
+    reg2 ma 5 joro
+    reg1 sa reg2 ghatao
+    stack par reg1 rakho
+    reg1 ma 0xE9 rakho
+    bulao fn_emit8
+    stack sa reg1 nikalo
+    bulao fn_emit32
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit_jcc_off(reg1 = cc, reg2 = targetOff)
+nishan fn_emit_jcc_off:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg3 ma [reg14 + 0] rakho
+    reg3 ma 6 joro
+    reg2 sa reg3 ghatao
+    stack par reg2 rakho
+    stack par reg1 rakho
+    reg1 ma 0x0F rakho
+    bulao fn_emit8
+    stack sa reg1 nikalo
+    bulao fn_emit8
+    stack sa reg1 nikalo
+    bulao fn_emit32
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_emit_mem_modrm(reg1 = regField, reg2 = baseReg, reg3 = disp)
+nishan fn_emit_mem_modrm:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg2 rakho
+    reg5 ma 7 rakho
+    reg4 aur_bit reg5 karo
+    # reg4 = baseLo, reg5 = regField, reg3 = disp
+    reg5 ma reg1 rakho
+    reg3 aur 0 ka muqabla karo
+    agar barabar nahi to jao emm_chk8
+    reg4 aur 5 ka muqabla karo
+    agar barabar to jao emm_chk8
+        # mod = 0
+        reg1 ma 0 rakho
+        reg2 ma reg5 rakho
+        reg3 ma reg4 rakho
+        bulao fn_emit_modrm
+        reg4 aur 4 ka muqabla karo
+        agar barabar nahi to jao emm_done
+            reg1 ma 0x24 rakho
+            bulao fn_emit8
+        jao emm_done
+    nishan emm_chk8:
+    reg3 aur -128 ka muqabla karo
+    agar chota to jao emm_32
+    reg3 aur 127 ka muqabla karo
+    agar bara to jao emm_32
+        # mod = 1 + disp8
+        stack par reg3 rakho
+        reg1 ma 1 rakho
+        reg2 ma reg5 rakho
+        reg3 ma reg4 rakho
+        bulao fn_emit_modrm
+        reg4 aur 4 ka muqabla karo
+        agar barabar nahi to jao emm_d8
+            reg1 ma 0x24 rakho
+            bulao fn_emit8
+        nishan emm_d8:
+        stack sa reg1 nikalo
+        bulao fn_emit8
+        jao emm_done
+    nishan emm_32:
+        # mod = 2 + disp32
+        stack par reg3 rakho
+        reg1 ma 2 rakho
+        reg2 ma reg5 rakho
+        reg3 ma reg4 rakho
+        bulao fn_emit_modrm
+        reg4 aur 4 ka muqabla karo
+        agar barabar nahi to jao emm_d32
+            reg1 ma 0x24 rakho
+            bulao fn_emit8
+        nishan emm_d32:
+        stack sa reg1 nikalo
+        bulao fn_emit32
+    nishan emm_done:
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# ==================== X86-64 INSTRUCTION ENCODERS ====================
+# fn_enc_mov_ri(reg1=dst, reg2=imm)
+nishan fn_enc_mov_ri:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    reg4 ma reg1 rakho
+    reg2 aur -2147483648 ka muqabla karo
+    agar chota to jao movri_64
+    reg2 aur 2147483647 ka muqabla karo
+    agar bara to jao movri_64
+        # REX(1, 0, dst>>3), C7, ModRM(3, 0, dst&7), imm32
+        stack par reg2 rakho
+        reg1 ma 1 rakho
+        reg2 ma 0 rakho
+        reg3 ma reg4 rakho
+        reg3 ko 3 dayen khiskao
+        bulao fn_emit_rex
+        reg1 ma 0xC7 rakho
+        bulao fn_emit8
+        reg1 ma 3 rakho
+        reg2 ma 0 rakho
+        reg3 ma reg4 rakho
+        reg4 ma 7 rakho
+        reg3 aur_bit reg4 karo
+        bulao fn_emit_modrm
+        stack sa reg1 nikalo
+        bulao fn_emit32
+        jao movri_done
+    nishan movri_64:
+        stack par reg2 rakho
+        reg1 ma 1 rakho
+        reg2 ma 0 rakho
+        reg3 ma reg4 rakho
+        reg3 ko 3 dayen khiskao
+        bulao fn_emit_rex
+        reg1 ma reg4 rakho
+        reg2 ma 7 rakho
+        reg1 aur_bit reg2 karo
+        reg1 ma 0xB8 joro
+        bulao fn_emit8
+        stack sa reg1 nikalo
+        bulao fn_emit64
+    nishan movri_done:
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_alu_rr(reg1=op, reg2=dst, reg3=src)  (also used for MOV r,r with op=0x89)
+nishan fn_enc_alu_rr:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg2 rakho
+    reg5 ma reg3 rakho
+    stack par reg1 rakho
+    reg1 ma 1 rakho
+    reg2 ma reg5 rakho
+    reg2 ko 3 dayen khiskao
+    reg3 ma reg4 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    stack sa reg1 nikalo
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma reg5 rakho
+    reg3 ma 7 rakho
+    reg2 aur_bit reg3 karo
+    reg3 ma reg4 rakho
+    reg4 ma 7 rakho
+    reg3 aur_bit reg4 karo
+    bulao fn_emit_modrm
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_mov_rr(reg1=dst, reg2=src)
+nishan fn_enc_mov_rr:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg3 ma reg2 rakho
+    reg2 ma reg1 rakho
+    reg1 ma 0x89 rakho
+    bulao fn_enc_alu_rr
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_alu_ri(reg1=ext, reg2=dst, reg3=imm)
+nishan fn_enc_alu_ri:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg1 rakho
+    reg5 ma reg2 rakho
+    stack par reg3 rakho
+    reg1 ma 1 rakho
+    reg2 ma 0 rakho
+    reg3 ma reg5 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    stack sa reg3 nikalo
+    reg3 aur -128 ka muqabla karo
+    agar chota to jao aluri_32
+    reg3 aur 127 ka muqabla karo
+    agar bara to jao aluri_32
+        stack par reg3 rakho
+        reg1 ma 0x83 rakho
+        bulao fn_emit8
+        reg1 ma 3 rakho
+        reg2 ma reg4 rakho
+        reg3 ma reg5 rakho
+        reg4 ma 7 rakho
+        reg3 aur_bit reg4 karo
+        bulao fn_emit_modrm
+        stack sa reg1 nikalo
+        bulao fn_emit8
+        jao aluri_done
+    nishan aluri_32:
+        stack par reg3 rakho
+        reg1 ma 0x81 rakho
+        bulao fn_emit8
+        reg1 ma 3 rakho
+        reg2 ma reg4 rakho
+        reg3 ma reg5 rakho
+        reg4 ma 7 rakho
+        reg3 aur_bit reg4 karo
+        bulao fn_emit_modrm
+        stack sa reg1 nikalo
+        bulao fn_emit32
+    nishan aluri_done:
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_mem_op(reg1=op, reg2=regId, reg3=base, reg4=disp)  op: 0x8B=MOV r,[m], 0x89=MOV [m],r, 0x8D=LEA r,[m]
+nishan fn_enc_mem_op:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    stack par reg6 rakho
+    reg5 ma reg2 rakho
+    reg6 ma reg3 rakho
+    stack par reg1 rakho
+    reg1 ma 1 rakho
+    reg2 ma reg5 rakho
+    reg2 ko 3 dayen khiskao
+    reg3 ma reg6 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    stack sa reg1 nikalo
+    bulao fn_emit8
+    reg1 ma reg5 rakho
+    reg2 ma 7 rakho
+    reg1 aur_bit reg2 karo
+    reg2 ma reg6 rakho
+    reg3 ma reg4 rakho
+    bulao fn_emit_mem_modrm
+    stack sa reg6 nikalo
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_movzx_rm8(reg1=dst, reg2=base, reg3=disp)
+nishan fn_enc_movzx_rm8:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg1 rakho
+    reg5 ma reg2 rakho
+    stack par reg3 rakho
+    reg1 ma 1 rakho
+    reg2 ma reg4 rakho
+    reg2 ko 3 dayen khiskao
+    reg3 ma reg5 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    reg1 ma 0x0F rakho
+    bulao fn_emit8
+    reg1 ma 0xB6 rakho
+    bulao fn_emit8
+    reg1 ma reg4 rakho
+    reg2 ma 7 rakho
+    reg1 aur_bit reg2 karo
+    reg2 ma reg5 rakho
+    stack sa reg3 nikalo
+    bulao fn_emit_mem_modrm
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_mov_mr8(reg1=base, reg2=disp, reg3=src)
+nishan fn_enc_mov_mr8:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg1 rakho
+    reg5 ma reg3 rakho
+    stack par reg2 rakho
+    reg1 ma 0 rakho
+    reg2 ma reg5 rakho
+    reg2 ko 3 dayen khiskao
+    reg3 ma reg4 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    reg1 ma 0x88 rakho
+    bulao fn_emit8
+    reg1 ma reg5 rakho
+    reg2 ma 7 rakho
+    reg1 aur_bit reg2 karo
+    reg2 ma reg4 rakho
+    stack sa reg3 nikalo
+    bulao fn_emit_mem_modrm
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_push_r(reg1=regId)
+nishan fn_enc_push_r:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    reg1 aur 8 ka muqabla karo
+    agar chota to jao push_lo
+        stack par reg1 rakho
+        reg1 ma 0x41 rakho
+        bulao fn_emit8
+        stack sa reg1 nikalo
+    nishan push_lo:
+    reg2 ma 7 rakho
+    reg1 aur_bit reg2 karo
+    reg1 ma 0x50 joro
+    bulao fn_emit8
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_pop_r(reg1=regId)
+nishan fn_enc_pop_r:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    reg1 aur 8 ka muqabla karo
+    agar chota to jao pop_lo
+        stack par reg1 rakho
+        reg1 ma 0x41 rakho
+        bulao fn_emit8
+        stack sa reg1 nikalo
+    nishan pop_lo:
+    reg2 ma 7 rakho
+    reg1 aur_bit reg2 karo
+    reg1 ma 0x58 joro
+    bulao fn_emit8
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_imul_rr(reg1=dst, reg2=src)
+nishan fn_enc_imul_rr:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg1 rakho
+    reg5 ma reg2 rakho
+    reg1 ma 1 rakho
+    reg2 ma reg4 rakho
+    reg2 ko 3 dayen khiskao
+    reg3 ma reg5 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    reg1 ma 0x0F rakho
+    bulao fn_emit8
+    reg1 ma 0xAF rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma reg4 rakho
+    reg3 ma 7 rakho
+    reg2 aur_bit reg3 karo
+    reg3 ma reg5 rakho
+    reg4 ma 7 rakho
+    reg3 aur_bit reg4 karo
+    bulao fn_emit_modrm
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_imul_ri(reg1=dst, reg2=imm)
+nishan fn_enc_imul_ri:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    reg4 ma reg1 rakho
+    stack par reg2 rakho
+    reg1 ma 1 rakho
+    reg2 ma reg4 rakho
+    reg2 ko 3 dayen khiskao
+    reg3 ma reg2 rakho
+    bulao fn_emit_rex
+    reg1 ma 0x69 rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma reg4 rakho
+    reg3 ma 7 rakho
+    reg2 aur_bit reg3 karo
+    reg3 ma reg2 rakho
+    bulao fn_emit_modrm
+    stack sa reg1 nikalo
+    bulao fn_emit32
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_idiv_r(reg1=src)
+nishan fn_enc_idiv_r:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    reg4 ma reg1 rakho
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x99 rakho
+    bulao fn_emit8
+    reg1 ma 1 rakho
+    reg2 ma 0 rakho
+    reg3 ma reg4 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    reg1 ma 0xF7 rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma 7 rakho
+    reg3 ma reg4 rakho
+    reg4 ma 7 rakho
+    reg3 aur_bit reg4 karo
+    bulao fn_emit_modrm
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_shift_ri(reg1=ext, reg2=dst, reg3=cnt)
+nishan fn_enc_shift_ri:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg1 rakho
+    reg5 ma reg2 rakho
+    stack par reg3 rakho
+    reg1 ma 1 rakho
+    reg2 ma 0 rakho
+    reg3 ma reg5 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    reg1 ma 0xC1 rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma reg4 rakho
+    reg3 ma reg5 rakho
+    reg4 ma 7 rakho
+    reg3 aur_bit reg4 karo
+    bulao fn_emit_modrm
+    stack sa reg1 nikalo
+    reg2 ma 63 rakho
+    reg1 aur_bit reg2 karo
+    bulao fn_emit8
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_bit_ri(reg1=ext, reg2=dst, reg3=bitIdx) -> BTS/BTR/BTC/BT r64, imm8
+nishan fn_enc_bit_ri:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg1 rakho
+    reg5 ma reg2 rakho
+    stack par reg3 rakho
+    reg1 ma 1 rakho
+    reg2 ma 0 rakho
+    reg3 ma reg5 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    reg1 ma 0x0F rakho
+    bulao fn_emit8
+    reg1 ma 0xBA rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma reg4 rakho
+    reg3 ma reg5 rakho
+    reg4 ma 7 rakho
+    reg3 aur_bit reg4 karo
+    bulao fn_emit_modrm
+    stack sa reg1 nikalo
+    reg2 ma 63 rakho
+    reg1 aur_bit reg2 karo
+    bulao fn_emit8
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_bit_rr(reg1=op2, reg2=dst, reg3=idxReg) -> BTS/BTR/BTC/BT r64, r64
+nishan fn_enc_bit_rr:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg2 rakho
+    reg5 ma reg3 rakho
+    stack par reg1 rakho
+    reg1 ma 1 rakho
+    reg2 ma reg5 rakho
+    reg2 ko 3 dayen khiskao
+    reg3 ma reg4 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    reg1 ma 0x0F rakho
+    bulao fn_emit8
+    stack sa reg1 nikalo
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma reg5 rakho
+    reg3 ma 7 rakho
+    reg2 aur_bit reg3 karo
+    reg3 ma reg4 rakho
+    reg4 ma 7 rakho
+    reg3 aur_bit reg4 karo
+    bulao fn_emit_modrm
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_enc_not_r(reg1=dst) -> NOT r64 (~dst)
+nishan fn_enc_not_r:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    reg4 ma reg1 rakho
+    reg1 ma 1 rakho
+    reg2 ma 0 rakho
+    reg3 ma reg4 rakho
+    reg3 ko 3 dayen khiskao
+    bulao fn_emit_rex
+    reg1 ma 0xF7 rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma 2 rakho
+    reg3 ma reg4 rakho
+    reg4 ma 7 rakho
+    reg3 aur_bit reg4 karo
+    bulao fn_emit_modrm
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# Helper: patch32(reg1=codeOff, reg2=val) in pass 2
+nishan fn_patch32:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg3 ma [reg14 + 24] rakho
+    reg3 aur 2 ka muqabla karo
+    agar barabar nahi to jao p32_done
+        reg3 ma [reg14 + 0x2A0000] ka address rakho
+        reg3 ma reg1 joro
+        [reg3] ma byte reg2 rakho
+        reg2 ko 8 dayen khiskao
+        [reg3 + 1] ma byte reg2 rakho
+        reg2 ko 8 dayen khiskao
+        [reg3 + 2] ma byte reg2 rakho
+        reg2 ko 8 dayen khiskao
+        [reg3 + 3] ma byte reg2 rakho
+    nishan p32_done:
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# ==================== BUILT-IN PE64 RUNTIME (IDENTICAL TO bit_asm.zvan!) ====================
+nishan fn_emit_pe64_runtime:
+    # Entry stub (offset 0): sub rsp, 0x28; call OFF_USER_MAIN; xor ecx,ecx; call [ExitProcess]; ret
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xEC rakho
+    bulao fn_emit8
+    reg1 ma 0x28 rakho
+    bulao fn_emit8
+    reg1 ma [reg14 + 136] rakho
+    bulao fn_emit_call_off
+    reg1 ma 0x31 rakho
+    bulao fn_emit8
+    reg1 ma 0xC9 rakho
+    bulao fn_emit8
+    reg1 ma 0xA1080 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    # --- __bit_print_str(rcx=ptr, rdx=len) ---
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 88] ma reg1 rakho
+    reg1 ma 0 rakho
+    bulao fn_enc_push_r
+    reg1 ma 1 rakho
+    bulao fn_enc_push_r
+    reg1 ma 2 rakho
+    bulao fn_enc_push_r
+    reg1 ma 3 rakho
+    bulao fn_enc_push_r
+    reg1 ma 6 rakho
+    bulao fn_enc_push_r
+    reg1 ma 7 rakho
+    bulao fn_enc_push_r
+    reg1 ma 8 rakho
+    bulao fn_enc_push_r
+    reg1 ma 9 rakho
+    bulao fn_enc_push_r
+    reg1 ma 10 rakho
+    bulao fn_enc_push_r
+    reg1 ma 11 rakho
+    bulao fn_enc_push_r
+    reg1 ma 3 rakho
+    reg2 ma 1 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 6 rakho
+    reg2 ma 2 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xEC rakho
+    bulao fn_emit8
+    reg1 ma 0x38 rakho
+    bulao fn_emit8
+    reg1 ma 1 rakho
+    reg2 ma -11 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0xA1088 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 1 rakho
+    reg2 ma 0 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 2 rakho
+    reg2 ma 3 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 8 rakho
+    reg2 ma 6 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x8D rakho
+    reg2 ma 9 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x28 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0xC7 rakho
+    bulao fn_emit8
+    reg1 ma 0x44 rakho
+    bulao fn_emit8
+    reg1 ma 0x24 rakho
+    bulao fn_emit8
+    reg1 ma 0x20 rakho
+    bulao fn_emit8
+    reg1 ma 0 rakho
+    bulao fn_emit32
+    reg1 ma 0xA1090 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xC4 rakho
+    bulao fn_emit8
+    reg1 ma 0x38 rakho
+    bulao fn_emit8
+    reg1 ma 11 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 10 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 9 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 8 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 7 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 6 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 3 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 2 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 1 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    # --- __bit_print_i64(rax=signed int64) ---
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 96] ma reg1 rakho
+    reg1 ma 0 rakho
+    bulao fn_enc_push_r
+    reg1 ma 1 rakho
+    bulao fn_enc_push_r
+    reg1 ma 2 rakho
+    bulao fn_enc_push_r
+    reg1 ma 3 rakho
+    bulao fn_enc_push_r
+    reg1 ma 6 rakho
+    bulao fn_enc_push_r
+    reg1 ma 7 rakho
+    bulao fn_enc_push_r
+    reg1 ma 8 rakho
+    bulao fn_enc_push_r
+    reg1 ma 9 rakho
+    bulao fn_enc_push_r
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xEC rakho
+    bulao fn_emit8
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x8D rakho
+    reg2 ma 7 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x3F rakho
+    bulao fn_enc_mem_op
+    reg1 ma 3 rakho
+    reg2 ma 10 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 3 rakho
+    bulao fn_enc_mov_mr8
+    reg1 ma 8 rakho
+    reg2 ma 0 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 0x7D rakho
+    bulao fn_emit8
+    reg1 ma 10 rakho
+    bulao fn_emit8
+    reg1 ma 8 rakho
+    reg2 ma 1 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0xF7 rakho
+    bulao fn_emit8
+    reg1 ma 0xD8 rakho
+    bulao fn_emit8
+    reg1 ma 9 rakho
+    reg2 ma 10 rakho
+    bulao fn_enc_mov_ri
+    # digit loop offset saved in reg7
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0x31 rakho
+    reg2 ma 2 rakho
+    reg3 ma 2 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0x49 rakho
+    bulao fn_emit8
+    reg1 ma 0xF7 rakho
+    bulao fn_emit8
+    reg1 ma 0xF1 rakho
+    bulao fn_emit8
+    reg1 ma 0 rakho
+    reg2 ma 2 rakho
+    reg3 ma 48 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 5 rakho
+    reg2 ma 7 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 2 rakho
+    bulao fn_enc_mov_mr8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 0x85 rakho
+    reg2 ma reg7 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 8 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 0x74 rakho
+    bulao fn_emit8
+    reg1 ma 14 rakho
+    bulao fn_emit8
+    reg1 ma 5 rakho
+    reg2 ma 7 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 3 rakho
+    reg2 ma 45 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 3 rakho
+    bulao fn_enc_mov_mr8
+    reg1 ma 1 rakho
+    reg2 ma 7 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x8D rakho
+    reg2 ma 2 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x40 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0x29 rakho
+    reg2 ma 2 rakho
+    reg3 ma 7 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma [reg14 + 88] rakho
+    bulao fn_emit_call_off
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xC4 rakho
+    bulao fn_emit8
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 9 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 8 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 7 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 6 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 3 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 2 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 1 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    # --- __bit_valloc(rcx=size) ---
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 104] ma reg1 rakho
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xEC rakho
+    bulao fn_emit8
+    reg1 ma 0x28 rakho
+    bulao fn_emit8
+    reg1 ma 2 rakho
+    reg2 ma 1 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x31 rakho
+    reg2 ma 1 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 8 rakho
+    reg2 ma 0x3000 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 9 rakho
+    reg2 ma 0x04 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0xA10B8 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xC4 rakho
+    bulao fn_emit8
+    reg1 ma 0x28 rakho
+    bulao fn_emit8
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    # --- __bit_read_file(rcx=path, rdx=buf, r8=maxLen) ---
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 112] ma reg1 rakho
+    reg1 ma 3 rakho
+    bulao fn_enc_push_r
+    reg1 ma 6 rakho
+    bulao fn_enc_push_r
+    reg1 ma 7 rakho
+    bulao fn_enc_push_r
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xEC rakho
+    bulao fn_emit8
+    reg1 ma 0x40 rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma 2 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 6 rakho
+    reg2 ma 8 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 2 rakho
+    reg2 ma 0x80000000 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 8 rakho
+    reg2 ma 1 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0x31 rakho
+    reg2 ma 9 rakho
+    reg3 ma 9 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0 rakho
+    reg2 ma 3 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x20 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0 rakho
+    reg2 ma 0x80 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x28 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0x31 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x30 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0xA10A0 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma -1 rakho
+    bulao fn_enc_alu_ri
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x31 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x38 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 1 rakho
+    reg2 ma 7 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 2 rakho
+    reg2 ma 3 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 8 rakho
+    reg2 ma 6 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x8D rakho
+    reg2 ma 9 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x38 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0x31 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x20 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0xA10A8 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 1 rakho
+    reg2 ma 7 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0xA10B0 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 0x8B rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x38 rakho
+    bulao fn_enc_mem_op
+    # Patch rfFailJmp -> here
+    reg2 ma [reg14 + 0] rakho
+    reg3 ma reg7 rakho
+    reg3 ma 6 joro
+    reg2 sa reg3 ghatao
+    reg1 ma reg7 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xC4 rakho
+    bulao fn_emit8
+    reg1 ma 0x40 rakho
+    bulao fn_emit8
+    reg1 ma 7 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 6 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 3 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    # --- __bit_write_file(rcx=path, rdx=buf, r8=len) ---
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 120] ma reg1 rakho
+    reg1 ma 3 rakho
+    bulao fn_enc_push_r
+    reg1 ma 6 rakho
+    bulao fn_enc_push_r
+    reg1 ma 7 rakho
+    bulao fn_enc_push_r
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xEC rakho
+    bulao fn_emit8
+    reg1 ma 0x40 rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma 2 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 6 rakho
+    reg2 ma 8 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 2 rakho
+    reg2 ma 0x40000000 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0x31 rakho
+    reg2 ma 8 rakho
+    reg3 ma 8 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0x31 rakho
+    reg2 ma 9 rakho
+    reg3 ma 9 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0 rakho
+    reg2 ma 2 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x20 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0 rakho
+    reg2 ma 0x80 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x28 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0x31 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x30 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0xA10A0 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma -1 rakho
+    bulao fn_enc_alu_ri
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x31 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x38 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 1 rakho
+    reg2 ma 7 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 2 rakho
+    reg2 ma 3 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 8 rakho
+    reg2 ma 6 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x8D rakho
+    reg2 ma 9 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x38 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0x31 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0x89 rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x20 rakho
+    bulao fn_enc_mem_op
+    reg1 ma 0xA1090 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 1 rakho
+    reg2 ma 7 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0xA10B0 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 0x8B rakho
+    reg2 ma 0 rakho
+    reg3 ma 4 rakho
+    reg4 ma 0x38 rakho
+    bulao fn_enc_mem_op
+    reg2 ma [reg14 + 0] rakho
+    reg3 ma reg7 rakho
+    reg3 ma 6 joro
+    reg2 sa reg3 ghatao
+    reg1 ma reg7 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xC4 rakho
+    bulao fn_emit8
+    reg1 ma 0x40 rakho
+    bulao fn_emit8
+    reg1 ma 7 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 6 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 3 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    # --- __bit_get_arg(rcx=argIdx, rdx=dstBuf) ---
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 128] ma reg1 rakho
+    reg1 ma 3 rakho
+    bulao fn_enc_push_r
+    reg1 ma 6 rakho
+    bulao fn_enc_push_r
+    reg1 ma 7 rakho
+    bulao fn_enc_push_r
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xEC rakho
+    bulao fn_emit8
+    reg1 ma 0x20 rakho
+    bulao fn_emit8
+    reg1 ma 3 rakho
+    reg2 ma 1 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 7 rakho
+    reg2 ma 2 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0xA1098 rakho
+    bulao fn_emit_call_iat
+    reg1 ma 6 rakho
+    reg2 ma 0 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x31 rakho
+    reg2 ma 8 rakho
+    reg3 ma 8 rakho
+    bulao fn_enc_alu_rr
+    # gaLoop (+192)
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 192] ma reg1 rakho
+    # gaSkipSp (+200)
+    [reg14 + 200] ma reg1 rakho
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_movzx_rm8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 32 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 208] ma reg1 rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 9 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 216] ma reg1 rakho
+    reg1 ma 0x85 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    # gaIncSp
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 200] rakho
+    bulao fn_emit_jmp_off
+    # gaCheckEnd
+    reg8 ma [reg14 + 0] rakho
+    # patch gaSp1 -> reg7, gaSp2 -> reg8
+    reg1 ma [reg14 + 208] rakho
+    reg2 ma reg7 rakho
+    reg2 sa reg1 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma [reg14 + 216] rakho
+    reg2 ma reg8 rakho
+    reg2 sa reg1 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 224] ma reg1 rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 0x31 rakho
+    reg2 ma 9 rakho
+    reg3 ma 9 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 34 rakho
+    bulao fn_enc_alu_ri
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0x85 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 9 rakho
+    reg2 ma 34 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    # gaAfterQ -> patch reg7
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg7 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg7 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0x31 rakho
+    reg2 ma 10 rakho
+    reg3 ma 10 rakho
+    bulao fn_enc_alu_rr
+    # gaCopyLp (+232)
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 232] ma reg1 rakho
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_movzx_rm8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 240] ma reg1 rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 9 rakho
+    reg3 ma 34 rakho
+    bulao fn_enc_alu_ri
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0x85 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 34 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 248] ma reg1 rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg8 ma [reg14 + 0] rakho
+    reg1 ma 0 rakho
+    bulao fn_emit_jmp_off
+    # gaUnq -> patch reg7
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg7 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg7 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 32 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 256] ma reg1 rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 9 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 264] ma reg1 rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    # gaDoCopy -> patch reg8
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg8 ghatao
+    reg2 sa 5 ghatao
+    reg1 ma reg8 rakho
+    reg1 ma 1 joro
+    bulao fn_patch32
+    reg1 ma 0x39 rakho
+    reg2 ma 8 rakho
+    reg3 ma 3 rakho
+    bulao fn_enc_alu_rr
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0x85 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 10 rakho
+    reg3 ma 1020 rakho
+    bulao fn_enc_alu_ri
+    reg8 ma [reg14 + 0] rakho
+    reg1 ma 0x8D rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_mov_mr8
+    reg1 ma 0 rakho
+    reg2 ma 7 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 0 rakho
+    reg2 ma 10 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    # gaNextCh -> patch reg7, reg8
+    reg9 ma [reg14 + 0] rakho
+    reg2 ma reg9 rakho
+    reg2 sa reg7 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg7 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg2 ma reg9 rakho
+    reg2 sa reg8 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg8 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 232] rakho
+    bulao fn_emit_jmp_off
+    # gaTokDoneQOff -> patch +248
+    reg9 ma [reg14 + 0] rakho
+    reg1 ma [reg14 + 248] rakho
+    reg2 ma reg9 rakho
+    reg2 sa reg1 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    # gaTokDoneOff -> patch +240, +256, +264
+    reg9 ma [reg14 + 0] rakho
+    reg1 ma [reg14 + 240] rakho
+    reg2 ma reg9 rakho
+    reg2 sa reg1 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma [reg14 + 256] rakho
+    reg2 ma reg9 rakho
+    reg2 sa reg1 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma [reg14 + 264] rakho
+    reg2 ma reg9 rakho
+    reg2 sa reg1 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0x39 rakho
+    reg2 ma 8 rakho
+    reg3 ma 3 rakho
+    bulao fn_enc_alu_rr
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0x85 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 0x31 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_mov_mr8
+    reg1 ma 0 rakho
+    reg2 ma 10 rakho
+    bulao fn_enc_mov_rr
+    reg8 ma [reg14 + 0] rakho
+    reg1 ma 0 rakho
+    bulao fn_emit_jmp_off
+    # gaNotMatchOff -> patch reg7
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg7 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg7 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0 rakho
+    reg2 ma 8 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 192] rakho
+    bulao fn_emit_jmp_off
+    # gaNotFoundOff -> patch +224
+    reg9 ma [reg14 + 0] rakho
+    reg1 ma [reg14 + 224] rakho
+    reg2 ma reg9 rakho
+    reg2 sa reg1 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0x31 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_mov_mr8
+    # gaRetOff -> patch reg8
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg8 ghatao
+    reg2 sa 5 ghatao
+    reg1 ma reg8 rakho
+    reg1 ma 1 joro
+    bulao fn_patch32
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xC4 rakho
+    bulao fn_emit8
+    reg1 ma 0x20 rakho
+    bulao fn_emit8
+    reg1 ma 7 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 6 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 3 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    # --- __bit_print_cstr(rcx=ptr) -> [reg14+328] ---
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 328] ma reg1 rakho
+    reg1 ma 0 rakho
+    bulao fn_enc_push_r
+    reg1 ma 1 rakho
+    bulao fn_enc_push_r
+    reg1 ma 2 rakho
+    bulao fn_enc_push_r
+    reg1 ma 6 rakho
+    bulao fn_enc_push_r
+    reg1 ma 6 rakho
+    reg2 ma 1 rakho
+    bulao fn_enc_mov_rr
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_movzx_rm8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg8 ma [reg14 + 0] rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma reg7 rakho
+    bulao fn_emit_jmp_off
+    # patch pcDoneJmp (reg8) -> here
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg8 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg8 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 2 rakho
+    reg2 ma 6 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x29 rakho
+    reg2 ma 2 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma [reg14 + 88] rakho
+    bulao fn_emit_call_off
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xEC rakho
+    bulao fn_emit8
+    reg1 ma 0x10 rakho
+    bulao fn_emit8
+    reg1 ma 0 rakho
+    reg2 ma 10 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma 4 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_mov_mr8
+    reg1 ma 1 rakho
+    reg2 ma 4 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 2 rakho
+    reg2 ma 1 rakho
+    bulao fn_enc_mov_ri
+    reg1 ma [reg14 + 88] rakho
+    bulao fn_emit_call_off
+    reg1 ma 0x48 rakho
+    bulao fn_emit8
+    reg1 ma 0x83 rakho
+    bulao fn_emit8
+    reg1 ma 0xC4 rakho
+    bulao fn_emit8
+    reg1 ma 0x10 rakho
+    bulao fn_emit8
+    reg1 ma 6 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 2 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 1 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    # --- __bit_str_concat(rcx=left, rdx=right) -> [reg14+336] ---
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 336] ma reg1 rakho
+    reg1 ma 3 rakho
+    bulao fn_enc_push_r
+    reg1 ma 6 rakho
+    bulao fn_enc_push_r
+    reg1 ma 7 rakho
+    bulao fn_enc_push_r
+    reg1 ma 12 rakho
+    bulao fn_enc_push_r
+    reg1 ma 13 rakho
+    bulao fn_enc_push_r
+    reg1 ma 12 rakho
+    reg2 ma 1 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 13 rakho
+    reg2 ma 2 rakho
+    bulao fn_enc_mov_rr
+    # len1 -> rbx
+    reg1 ma 6 rakho
+    reg2 ma 12 rakho
+    bulao fn_enc_mov_rr
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_movzx_rm8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg8 ma [reg14 + 0] rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma reg7 rakho
+    bulao fn_emit_jmp_off
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg8 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg8 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 3 rakho
+    reg2 ma 6 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x29 rakho
+    reg2 ma 3 rakho
+    reg3 ma 12 rakho
+    bulao fn_enc_alu_rr
+    # len2 -> rdi
+    reg1 ma 6 rakho
+    reg2 ma 13 rakho
+    bulao fn_enc_mov_rr
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_movzx_rm8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg8 ma [reg14 + 0] rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma reg7 rakho
+    bulao fn_emit_jmp_off
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg8 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg8 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 7 rakho
+    reg2 ma 6 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x29 rakho
+    reg2 ma 7 rakho
+    reg3 ma 13 rakho
+    bulao fn_enc_alu_rr
+    # rcx = rbx + rdi + 1 -> valloc
+    reg1 ma 1 rakho
+    reg2 ma 3 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 0x01 rakho
+    reg2 ma 1 rakho
+    reg3 ma 7 rakho
+    bulao fn_enc_alu_rr
+    reg1 ma 0 rakho
+    reg2 ma 1 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma [reg14 + 104] rakho
+    bulao fn_emit_call_off
+    reg1 ma 3 rakho
+    reg2 ma 0 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    bulao fn_enc_mov_rr
+    # copy left
+    reg1 ma 6 rakho
+    reg2 ma 12 rakho
+    bulao fn_enc_mov_rr
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_movzx_rm8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg8 ma [reg14 + 0] rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_mov_mr8
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 0 rakho
+    reg2 ma 7 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma reg7 rakho
+    bulao fn_emit_jmp_off
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg8 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg8 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    # copy right
+    reg1 ma 6 rakho
+    reg2 ma 13 rakho
+    bulao fn_enc_mov_rr
+    reg7 ma [reg14 + 0] rakho
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_movzx_rm8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_mov_mr8
+    reg1 ma 7 rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    bulao fn_enc_alu_ri
+    reg8 ma [reg14 + 0] rakho
+    reg1 ma 0x84 rakho
+    reg2 ma 0 rakho
+    bulao fn_emit_jcc_off
+    reg1 ma 0 rakho
+    reg2 ma 6 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma 0 rakho
+    reg2 ma 7 rakho
+    reg3 ma 1 rakho
+    bulao fn_enc_alu_ri
+    reg1 ma reg7 rakho
+    bulao fn_emit_jmp_off
+    reg2 ma [reg14 + 0] rakho
+    reg2 sa reg8 ghatao
+    reg2 sa 6 ghatao
+    reg1 ma reg8 rakho
+    reg1 ma 2 joro
+    bulao fn_patch32
+    reg1 ma 0 rakho
+    reg2 ma 3 rakho
+    bulao fn_enc_mov_rr
+    reg1 ma 13 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 12 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 7 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 6 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 3 rakho
+    bulao fn_enc_pop_r
+    reg1 ma 0xC3 rakho
+    bulao fn_emit8
+
+    reg1 ma [reg14 + 0] rakho
+    [reg14 + 136] ma reg1 rakho
+    wapas jao
+
+# ==================== STRING, REGISTER, INT & LABEL UTILITIES ====================
+# fn_to_lower(reg1=ch) -> reg1
+nishan fn_to_lower:
+    reg1 aur 65 ka muqabla karo
+    agar chota to jao tl_done
+    reg1 aur 90 ka muqabla karo
+    agar bara to jao tl_done
+    reg1 ma 32 joro
+    nishan tl_done:
+    wapas jao
+
+# fn_tok_addr(reg1=idx) -> reg1=addr (preserves reg2!)
+nishan fn_tok_addr:
+    stack par reg2 rakho
+    reg1 ko 6 bayen khiskao
+    reg2 ma [reg14 + 0x1000] ka address rakho
+    reg1 ma reg2 joro
+    stack sa reg2 nikalo
+    wapas jao
+
+# fn_str_eq(reg1=a, reg2=b) -> reg1 (1 if equal, 0 if not)
+nishan fn_str_eq:
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg5 ma 0 rakho
+    nishan seq_lp:
+        reg5 aur 40 ka muqabla karo
+        agar bara ya barabar to jao seq_yes
+        reg3 ma byte [reg1] rakho
+        reg4 ma byte [reg2] rakho
+        reg3 aur reg4 ka muqabla karo
+        agar barabar nahi to jao seq_no
+        reg3 aur 0 ka muqabla karo
+        agar barabar to jao seq_yes
+        reg1 ma 1 joro
+        reg2 ma 1 joro
+        reg5 ma 1 joro
+        jao seq_lp
+    nishan seq_yes:
+    reg1 ma 1 rakho
+    jao seq_done
+    nishan seq_no:
+    reg1 ma 0 rakho
+    nishan seq_done:
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    wapas jao
+
+# fn_tok_is_word(reg1=tokIdx, reg2=packed8bytes) -> reg1 (1 if case-insensitive match up to 8 chars, 0 else)
+# Packed little-endian lowercase ASCII: byte0=c0, byte1=c1, ..., 0-terminated!
+nishan fn_tok_is_word:
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    bulao fn_tok_addr
+    reg3 ma reg1 rakho
+    reg5 ma 0 rakho
+    nishan tiw_lp:
+        reg1 ma byte [reg3] rakho
+        bulao fn_to_lower
+        reg4 ma reg2 rakho
+        stack par reg5 rakho
+        reg5 ma 0xFF rakho
+        reg4 aur_bit reg5 karo
+        stack sa reg5 nikalo
+        reg1 aur reg4 ka muqabla karo
+        agar barabar nahi to jao tiw_no
+        reg4 aur 0 ka muqabla karo
+        agar barabar to jao tiw_yes
+        reg3 ma 1 joro
+        reg2 ko 8 dayen khiskao
+        reg5 ma 1 joro
+        reg5 aur 8 ka muqabla karo
+        agar chota to jao tiw_lp
+        reg1 ma byte [reg3] rakho
+        reg1 aur 0 ka muqabla karo
+        agar barabar to jao tiw_yes
+    nishan tiw_no:
+    reg1 ma 0 rakho
+    jao tiw_done
+    nishan tiw_yes:
+    reg1 ma 1 rakho
+    nishan tiw_done:
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    wapas jao
+
+# fn_parse_reg(reg1=tokIdx) -> reg1 (0..15 or -1)
+nishan fn_parse_reg:
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    bulao fn_tok_addr
+    reg4 ma reg1 rakho
+    # sp -> 4
+    reg1 ma byte [reg4] rakho
+    bulao fn_to_lower
+    reg2 ma reg1 rakho
+    reg1 ma byte [reg4 + 1] rakho
+    bulao fn_to_lower
+    reg3 ma reg1 rakho
+    reg1 ma byte [reg4 + 2] rakho
+    reg2 aur 115 ka muqabla karo
+    agar barabar nahi to jao pr_chk_bp
+    reg3 aur 112 ka muqabla karo
+    agar barabar nahi to jao pr_chk_bp
+    reg1 aur 0 ka muqabla karo
+    agar barabar nahi to jao pr_chk_bp
+    reg1 ma 4 rakho
+    jao pr_done
+    nishan pr_chk_bp:
+    reg2 aur 98 ka muqabla karo
+    agar barabar nahi to jao pr_chk_reg
+    reg3 aur 112 ka muqabla karo
+    agar barabar nahi to jao pr_chk_reg
+    reg1 aur 0 ka muqabla karo
+    agar barabar nahi to jao pr_chk_reg
+    reg1 ma 5 rakho
+    jao pr_done
+    nishan pr_chk_reg:
+    # must start with "reg"
+    reg2 aur 114 ka muqabla karo
+    agar barabar nahi to jao pr_fail
+    reg3 aur 101 ka muqabla karo
+    agar barabar nahi to jao pr_fail
+    bulao fn_to_lower
+    reg1 aur 103 ka muqabla karo
+    agar barabar nahi to jao pr_fail
+    # c3 at [reg4+3], c4 at [reg4+4], c5 at [reg4+5]
+    reg2 ma byte [reg4 + 3] rakho
+    reg3 ma byte [reg4 + 4] rakho
+    reg3 aur 0 ka muqabla karo
+    agar barabar nahi to jao pr_two_dig
+    # Single digit '1'..'9'
+    reg2 aur 49 ka muqabla karo
+    agar chota to jao pr_fail
+    reg2 aur 57 ka muqabla karo
+    agar bara to jao pr_fail
+    reg2 sa 48 ghatao
+    reg2 aur 1 ka muqabla karo
+    agar barabar nahi to jao pr_n2
+    reg1 ma 0 rakho
+    jao pr_done
+    nishan pr_n2:
+    reg2 aur 2 ka muqabla karo
+    agar barabar nahi to jao pr_n3
+    reg1 ma 3 rakho
+    jao pr_done
+    nishan pr_n3:
+    reg2 aur 3 ka muqabla karo
+    agar barabar nahi to jao pr_n4
+    reg1 ma 1 rakho
+    jao pr_done
+    nishan pr_n4:
+    reg2 aur 4 ka muqabla karo
+    agar barabar nahi to jao pr_n5
+    reg1 ma 2 rakho
+    jao pr_done
+    nishan pr_n5:
+    reg2 aur 5 ka muqabla karo
+    agar barabar nahi to jao pr_n6
+    reg1 ma 6 rakho
+    jao pr_done
+    nishan pr_n6:
+    reg2 aur 6 ka muqabla karo
+    agar barabar nahi to jao pr_n7
+    reg1 ma 7 rakho
+    jao pr_done
+    nishan pr_n7:
+    reg2 aur 7 ka muqabla karo
+    agar barabar nahi to jao pr_n8
+    reg1 ma 8 rakho
+    jao pr_done
+    nishan pr_n8:
+    reg2 aur 8 ka muqabla karo
+    agar barabar nahi to jao pr_n9
+    reg1 ma 9 rakho
+    jao pr_done
+    nishan pr_n9:
+    reg1 ma 10 rakho
+    jao pr_done
+    nishan pr_two_dig:
+    # '1' + ('0'..'4') + 0 -> reg10..reg14 -> 11..15
+    reg2 aur 49 ka muqabla karo
+    agar barabar nahi to jao pr_fail
+    reg1 ma byte [reg4 + 5] rakho
+    reg1 aur 0 ka muqabla karo
+    agar barabar nahi to jao pr_fail
+    reg3 aur 48 ka muqabla karo
+    agar chota to jao pr_fail
+    reg3 aur 52 ka muqabla karo
+    agar bara to jao pr_fail
+    reg3 sa 48 ghatao
+    reg1 ma reg3 rakho
+    reg1 ma 11 joro
+    jao pr_done
+    nishan pr_fail:
+    reg1 ma -1 rakho
+    nishan pr_done:
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    wapas jao
+
+# fn_parse_int(reg1=tokIdx) -> reg1=value, [reg14+144]=1 if valid else 0
+nishan fn_parse_int:
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    bulao fn_tok_addr
+    reg2 ma reg1 rakho
+    reg3 ma 0 rakho
+    reg4 ma 0 rakho
+    reg5 ma byte [reg2] rakho
+    reg5 aur 45 ka muqabla karo
+    agar barabar nahi to jao pi_chk_plus
+        reg4 ma 1 rakho
+        reg2 ma 1 joro
+        jao pi_chk_empty
+    nishan pi_chk_plus:
+    reg5 aur 43 ka muqabla karo
+    agar barabar nahi to jao pi_chk_empty
+        reg2 ma 1 joro
+    nishan pi_chk_empty:
+    reg5 ma byte [reg2] rakho
+    reg5 aur 0 ka muqabla karo
+    agar barabar to jao pi_fail
+    # Check 0x / 0X
+    reg5 aur 48 ka muqabla karo
+    agar barabar nahi to jao pi_dec
+    reg1 ma byte [reg2 + 1] rakho
+    bulao fn_to_lower
+    reg1 aur 120 ka muqabla karo
+    agar barabar nahi to jao pi_dec
+        reg2 ma 2 joro
+        reg5 ma byte [reg2] rakho
+        reg5 aur 0 ka muqabla karo
+        agar barabar to jao pi_fail
+        nishan pi_hex_lp:
+            reg1 ma byte [reg2] rakho
+            reg1 aur 0 ka muqabla karo
+            agar barabar to jao pi_ok
+            bulao fn_to_lower
+            reg1 aur 48 ka muqabla karo
+            agar chota to jao pi_fail
+            reg1 aur 57 ka muqabla karo
+            agar bara to jao pi_hex_a
+                reg1 sa 48 ghatao
+                jao pi_hex_add
+            nishan pi_hex_a:
+            reg1 aur 97 ka muqabla karo
+            agar chota to jao pi_fail
+            reg1 aur 102 ka muqabla karo
+            agar bara to jao pi_fail
+            reg1 sa 87 ghatao
+            nishan pi_hex_add:
+            reg3 ko 4 bayen khiskao
+            reg3 ma reg1 joro
+            reg2 ma 1 joro
+            jao pi_hex_lp
+    nishan pi_dec:
+        reg1 ma byte [reg2] rakho
+        reg1 aur 0 ka muqabla karo
+        agar barabar to jao pi_ok
+        reg1 aur 48 ka muqabla karo
+        agar chota to jao pi_fail
+        reg1 aur 57 ka muqabla karo
+        agar bara to jao pi_fail
+        reg1 sa 48 ghatao
+        reg3 ko 10 sa zarb do
+        reg3 ma reg1 joro
+        reg2 ma 1 joro
+        jao pi_dec
+    nishan pi_ok:
+    reg1 ma 1 rakho
+    [reg14 + 144] ma reg1 rakho
+    reg4 aur 1 ka muqabla karo
+    agar barabar nahi to jao pi_pos
+        reg1 ma 0 rakho
+        reg1 sa reg3 ghatao
+        jao pi_done
+    nishan pi_pos:
+    reg1 ma reg3 rakho
+    jao pi_done
+    nishan pi_fail:
+    reg1 ma 0 rakho
+    [reg14 + 144] ma reg1 rakho
+    nishan pi_done:
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    wapas jao
+
+# fn_lookup_label(reg1=nameAddr) -> reg1=offset or -1
+nishan fn_lookup_label:
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg1 rakho
+    reg5 ma [reg14 + 16] rakho
+    reg3 ma 0 rakho
+    nishan ll_lp:
+        reg3 aur reg5 ka muqabla karo
+        agar bara ya barabar to jao ll_nf
+        reg1 ma reg3 rakho
+        reg1 ko 48 sa zarb do
+        reg2 ma [reg14 + 0x010000] ka address rakho
+        reg1 ma reg2 joro
+        stack par reg1 rakho
+        reg2 ma reg4 rakho
+        bulao fn_str_eq
+        reg2 ma reg1 rakho
+        stack sa reg1 nikalo
+        reg2 aur 1 ka muqabla karo
+        agar barabar nahi to jao ll_next
+            reg1 ma [reg1 + 40] rakho
+            jao ll_done
+        nishan ll_next:
+        reg3 ma 1 joro
+        jao ll_lp
+    nishan ll_nf:
+    reg1 ma -1 rakho
+    nishan ll_done:
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    wapas jao
+
+# fn_define_label(reg1=nameAddr, reg2=off)
+nishan fn_define_label:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg3 ma [reg14 + 16] rakho
+    reg3 aur 8192 ka muqabla karo
+    agar chota to jao dl_cap_ok
+        reg4 ma [reg14 + 40] rakho
+        reg4 ma 1 joro
+        [reg14 + 40] ma reg4 rakho
+        jao dl_done
+    nishan dl_cap_ok:
+    # dst = LBL_TABLE + lblCount * 48
+    reg4 ma reg3 rakho
+    reg4 ko 48 sa zarb do
+    reg5 ma [reg14 + 0x010000] ka address rakho
+    reg4 ma reg5 joro
+    reg5 ma 0 rakho
+    nishan dl_cp:
+        reg5 aur 39 ka muqabla karo
+        agar bara ya barabar to jao dl_end
+        reg3 ma byte [reg1] rakho
+        reg3 aur 0 ka muqabla karo
+        agar barabar to jao dl_end
+        reg3 aur 58 ka muqabla karo
+        agar barabar to jao dl_end
+        [reg4] ma byte reg3 rakho
+        reg1 ma 1 joro
+        reg4 ma 1 joro
+        reg5 ma 1 joro
+        jao dl_cp
+    nishan dl_end:
+    reg3 ma 0 rakho
+    [reg4] ma byte reg3 rakho
+    reg4 sa reg5 ghatao
+    [reg4 + 40] ma reg2 rakho
+    reg3 ma [reg14 + 16] rakho
+    reg3 ma 1 joro
+    [reg14 + 16] ma reg3 rakho
+    nishan dl_done:
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_parse_mem(reg1=startIdx) -> reg1=1 ok else 0; sets [reg14+152]=base, [reg14+160]=disp, [reg14+168]=nextIdx
+nishan fn_parse_mem:
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    reg4 ma reg1 rakho
+    reg2 ma [reg14 + 56] rakho
+    reg4 aur reg2 ka muqabla karo
+    agar bara ya barabar to jao pm_fail
+    bulao fn_tok_addr
+    reg1 ma byte [reg1] rakho
+    reg1 aur 91 ka muqabla karo
+    agar barabar nahi to jao pm_fail
+    # base reg at startIdx + 1
+    reg1 ma reg4 rakho
+    reg1 ma 1 joro
+    bulao fn_parse_reg
+    reg1 aur 0 ka muqabla karo
+    agar chota to jao pm_fail
+    [reg14 + 152] ma reg1 rakho
+    reg5 ma 0 rakho
+    reg4 ma 2 joro
+    # optional + or - disp
+    reg2 ma [reg14 + 56] rakho
+    reg4 aur reg2 ka muqabla karo
+    agar bara ya barabar to jao pm_fail
+    reg1 ma reg4 rakho
+    bulao fn_tok_addr
+    reg3 ma byte [reg1] rakho
+    reg3 aur 43 ka muqabla karo
+    agar barabar to jao pm_plus
+    reg3 aur 45 ka muqabla karo
+    agar barabar to jao pm_minus
+    jao pm_chk_close
+    nishan pm_plus:
+    reg3 ma 1 rakho
+    jao pm_disp_val
+    nishan pm_minus:
+    reg3 ma -1 rakho
+    nishan pm_disp_val:
+    reg1 ma reg4 rakho
+    reg1 ma 1 joro
+    bulao fn_parse_int
+    reg2 ma [reg14 + 144] rakho
+    reg2 aur 0 ka muqabla karo
+    agar barabar to jao pm_fail
+    reg1 ko reg3 sa zarb do
+    reg5 ma reg1 rakho
+    reg4 ma 2 joro
+    nishan pm_chk_close:
+    reg2 ma [reg14 + 56] rakho
+    reg4 aur reg2 ka muqabla karo
+    agar bara ya barabar to jao pm_fail
+    reg1 ma reg4 rakho
+    bulao fn_tok_addr
+    reg1 ma byte [reg1] rakho
+    reg1 aur 93 ka muqabla karo
+    agar barabar nahi to jao pm_fail
+    [reg14 + 160] ma reg5 rakho
+    reg4 ma 1 joro
+    [reg14 + 168] ma reg4 rakho
+    reg1 ma 1 rakho
+    jao pm_done
+    nishan pm_fail:
+    reg1 ma 0 rakho
+    nishan pm_done:
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    wapas jao
+
+# ==================== LINE TOKENIZER ====================
+# fn_tokenize_line(reg1=startPtr, reg2=endPtr)
+nishan fn_tokenize_line:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    stack par reg4 rakho
+    stack par reg5 rakho
+    stack par reg6 rakho
+    reg3 ma 0 rakho
+    [reg14 + 56] ma reg3 rakho
+    [reg14 + 64] ma reg3 rakho
+    [reg14 + 72] ma reg3 rakho
+    # reg1 = p, reg2 = endPtr
+    nishan tok_lp:
+        reg1 aur reg2 ka muqabla karo
+        agar bara ya barabar to jao tok_done
+        reg3 ma [reg14 + 56] rakho
+        reg3 aur 31 ka muqabla karo
+        agar bara ya barabar to jao tok_done
+        reg4 ma byte [reg1] rakho
+        # skip space, tab, CR, comma
+        reg4 aur 32 ka muqabla karo
+        agar barabar to jao tok_skip
+        reg4 aur 9 ka muqabla karo
+        agar barabar to jao tok_skip
+        reg4 aur 13 ka muqabla karo
+        agar barabar to jao tok_skip
+        reg4 aur 44 ka muqabla karo
+        agar barabar to jao tok_skip
+        # comment '#' or '//'
+        reg4 aur 35 ka muqabla karo
+        agar barabar to jao tok_done
+        reg4 aur 47 ka muqabla karo
+        agar barabar nahi to jao tok_chk_str
+            reg5 ma reg1 rakho
+            reg5 ma 1 joro
+            reg5 aur reg2 ka muqabla karo
+            agar bara ya barabar to jao tok_chk_str
+            reg6 ma byte [reg5] rakho
+            reg6 aur 47 ka muqabla karo
+            agar barabar to jao tok_done
+        nishan tok_chk_str:
+        # quoted string '"'
+        reg4 aur 34 ka muqabla karo
+        agar barabar nahi to jao tok_chk_punct
+            reg1 ma 1 joro
+            reg5 ma 1 rakho
+            [reg14 + 64] ma reg5 rakho
+            reg5 ma 0 rakho
+            reg6 ma [reg14 + 0x1800] ka address rakho
+            nishan tok_str_lp:
+                reg1 aur reg2 ka muqabla karo
+                agar bara ya barabar to jao tok_str_end
+                reg4 ma byte [reg1] rakho
+                reg4 aur 34 ka muqabla karo
+                agar barabar to jao tok_str_q
+                reg4 aur 92 ka muqabla karo
+                agar barabar nahi to jao tok_str_put
+                    reg1 ma 1 joro
+                    reg1 aur reg2 ka muqabla karo
+                    agar bara ya barabar to jao tok_str_end
+                    reg4 ma byte [reg1] rakho
+                    reg4 aur 110 ka muqabla karo
+                    agar barabar nahi to jao tok_esc_t
+                        reg4 ma 10 rakho
+                        jao tok_str_put
+                    nishan tok_esc_t:
+                    reg4 aur 116 ka muqabla karo
+                    agar barabar nahi to jao tok_str_put
+                        reg4 ma 9 rakho
+                nishan tok_str_put:
+                reg5 aur 1020 ka muqabla karo
+                agar bara ya barabar to jao tok_str_nx
+                [reg6] ma byte reg4 rakho
+                reg6 ma 1 joro
+                reg5 ma 1 joro
+                nishan tok_str_nx:
+                reg1 ma 1 joro
+                jao tok_str_lp
+            nishan tok_str_q:
+            reg1 ma 1 joro
+            nishan tok_str_end:
+            reg4 ma 0 rakho
+            [reg6] ma byte reg4 rakho
+            [reg14 + 72] ma reg5 rakho
+            # placeholder token '"'
+            stack par reg1 rakho
+            reg1 ma [reg14 + 56] rakho
+            bulao fn_tok_addr
+            reg4 ma 34 rakho
+            [reg1] ma byte reg4 rakho
+            reg4 ma 0 rakho
+            [reg1 + 1] ma byte reg4 rakho
+            stack sa reg1 nikalo
+            reg3 ma [reg14 + 56] rakho
+            reg3 ma 1 joro
+            [reg14 + 56] ma reg3 rakho
+            jao tok_lp
+        nishan tok_chk_punct:
+        # '[', ']', '+'
+        reg4 aur 91 ka muqabla karo
+        agar barabar to jao tok_single
+        reg4 aur 93 ka muqabla karo
+        agar barabar to jao tok_single
+        reg4 aur 43 ka muqabla karo
+        agar barabar to jao tok_single
+        # '-' : negative number if followed by digit and prev tok is not reg/']'
+        reg4 aur 45 ka muqabla karo
+        agar barabar nahi to jao tok_word
+            reg5 ma reg1 rakho
+            reg5 ma 1 joro
+            reg5 aur reg2 ka muqabla karo
+            agar bara ya barabar to jao tok_single
+            reg6 ma byte [reg5] rakho
+            reg6 aur 48 ka muqabla karo
+            agar chota to jao tok_single
+            reg6 aur 57 ka muqabla karo
+            agar bara to jao tok_single
+            # check prev token
+            reg3 ma [reg14 + 56] rakho
+            reg3 aur 0 ka muqabla karo
+            agar barabar to jao tok_negnum
+            stack par reg1 rakho
+            reg1 ma reg3 rakho
+            reg1 sa 1 ghatao
+            bulao fn_parse_reg
+            reg5 ma reg1 rakho
+            stack sa reg1 nikalo
+            reg5 aur 0 ka muqabla karo
+            agar bara ya barabar to jao tok_single
+            nishan tok_negnum:
+            stack par reg1 rakho
+            reg1 ma [reg14 + 56] rakho
+            bulao fn_tok_addr
+            reg6 ma reg1 rakho
+            stack sa reg1 nikalo
+            reg4 ma 45 rakho
+            [reg6] ma byte reg4 rakho
+            reg6 ma 1 joro
+            reg1 ma 1 joro
+            reg5 ma 1 rakho
+            nishan tok_nn_lp:
+                reg1 aur reg2 ka muqabla karo
+                agar bara ya barabar to jao tok_nn_end
+                reg5 aur 60 ka muqabla karo
+                agar bara ya barabar to jao tok_nn_end
+                reg4 ma byte [reg1] rakho
+                reg4 aur 48 ka muqabla karo
+                agar chota to jao tok_nn_end
+                reg4 aur 57 ka muqabla karo
+                agar bara to jao tok_nn_end
+                [reg6] ma byte reg4 rakho
+                reg6 ma 1 joro
+                reg1 ma 1 joro
+                reg5 ma 1 joro
+                jao tok_nn_lp
+            nishan tok_nn_end:
+            reg4 ma 0 rakho
+            [reg6] ma byte reg4 rakho
+            reg3 ma [reg14 + 56] rakho
+            reg3 ma 1 joro
+            [reg14 + 56] ma reg3 rakho
+            jao tok_lp
+        nishan tok_single:
+            stack par reg1 rakho
+            reg1 ma [reg14 + 56] rakho
+            bulao fn_tok_addr
+            [reg1] ma byte reg4 rakho
+            reg4 ma 0 rakho
+            [reg1 + 1] ma byte reg4 rakho
+            stack sa reg1 nikalo
+            reg3 ma [reg14 + 56] rakho
+            reg3 ma 1 joro
+            [reg14 + 56] ma reg3 rakho
+            reg1 ma 1 joro
+            jao tok_lp
+        nishan tok_word:
+            stack par reg1 rakho
+            reg1 ma [reg14 + 56] rakho
+            bulao fn_tok_addr
+            reg6 ma reg1 rakho
+            stack sa reg1 nikalo
+            reg5 ma 0 rakho
+            nishan tok_w_lp:
+                reg1 aur reg2 ka muqabla karo
+                agar bara ya barabar to jao tok_w_end
+                reg5 aur 60 ka muqabla karo
+                agar bara ya barabar to jao tok_w_end
+                reg4 ma byte [reg1] rakho
+                reg4 aur 32 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 9 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 13 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 44 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 35 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 91 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 93 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 43 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 34 ka muqabla karo
+                agar barabar to jao tok_w_end
+                reg4 aur 45 ka muqabla karo
+                agar barabar nahi to jao tok_w_cp
+                reg5 aur 0 ka muqabla karo
+                agar bara to jao tok_w_end
+                nishan tok_w_cp:
+                [reg6] ma byte reg4 rakho
+                reg6 ma 1 joro
+                reg1 ma 1 joro
+                reg5 ma 1 joro
+                jao tok_w_lp
+            nishan tok_w_end:
+            reg4 ma 0 rakho
+            [reg6] ma byte reg4 rakho
+            reg3 ma [reg14 + 56] rakho
+            reg3 ma 1 joro
+            [reg14 + 56] ma reg3 rakho
+            jao tok_lp
+        nishan tok_skip:
+        reg1 ma 1 joro
+        jao tok_lp
+    nishan tok_done:
+    stack sa reg6 nikalo
+    stack sa reg5 nikalo
+    stack sa reg4 nikalo
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# ==================== BIT INSTRUCTION ASSEMBLER ====================
+nishan fn_assemble_line:
+    reg1 ma [reg14 + 56] rakho
+    reg1 aur 0 ka muqabla karo
+    agar barabar to jao al_ret
+
+    # 1. `nishan <name>:` ("nishan" = 0x00006E616873696E)
+    reg1 ma 0 rakho
+    reg2 ma 0x00006E616873696E rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_wapas
+        reg1 ma [reg14 + 24] rakho
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ret
+        reg1 ma 1 rakho
+        bulao fn_tok_addr
+        reg2 ma [reg14 + 0] rakho
+        bulao fn_define_label
+        jao al_ret
+
+    # 2. `wapas jao` ("wapas" = 0x0000007361706177)
+    nishan al_chk_wapas:
+    reg1 ma 0 rakho
+    reg2 ma 0x0000007361706177 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_nop
+        reg1 ma 0xC3 rakho
+        bulao fn_emit8
+        jao al_ret
+
+    # 3. `kuch` (0x6863756B) / `ruko` (0x6F6B7572) -> NOP
+    nishan al_chk_nop:
+    reg1 ma 0 rakho
+    reg2 ma 0x6863756B rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar to jao al_do_nop
+    reg1 ma 0 rakho
+    reg2 ma 0x6F6B7572 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_byte
+    nishan al_do_nop:
+        reg1 ma 0x90 rakho
+        bulao fn_emit8
+        jao al_ret
+
+    # 4. `byte <val>` ("byte" = 0x65747962)
+    nishan al_chk_byte:
+    reg1 ma 0 rakho
+    reg2 ma 0x65747962 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_os
+        reg1 ma 1 rakho
+        bulao fn_parse_int
+        bulao fn_emit8
+        jao al_ret
+
+    # 4b. Native OS Primitives: ram_lo, arg_lo, khatam, file_parho, file_likho
+    nishan al_chk_os:
+    # ram_lo = 0x00006F6C5F6D6172
+    reg1 ma 0 rakho
+    reg2 ma 0x00006F6C5F6D6172 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_arglo
+        reg1 ma 1 rakho
+        bulao fn_parse_reg
+        reg4 ma reg1 rakho
+        reg1 ma 1 rakho
+        reg2 ma reg4 rakho
+        bulao fn_enc_mov_rr
+        reg1 ma [reg14 + 104] rakho
+        bulao fn_emit_call_off
+        reg4 aur 0 ka muqabla karo
+        agar barabar to jao al_ret
+        reg1 ma reg4 rakho
+        reg2 ma 0 rakho
+        bulao fn_enc_mov_rr
+        jao al_ret
+
+    nishan al_chk_arglo:
+    # arg_lo = 0x00006F6C5F677261
+    reg1 ma 0 rakho
+    reg2 ma 0x00006F6C5F677261 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_khatam
+        reg1 ma 1 rakho
+        bulao fn_parse_reg
+        reg4 ma reg1 rakho
+        reg1 ma 2 rakho
+        bulao fn_parse_reg
+        bulao fn_enc_push_r
+        reg1 ma 1 rakho
+        reg2 ma reg4 rakho
+        bulao fn_enc_mov_rr
+        reg1 ma 2 rakho
+        bulao fn_enc_pop_r
+        reg1 ma [reg14 + 128] rakho
+        bulao fn_emit_call_off
+        jao al_ret
+
+    nishan al_chk_khatam:
+    # khatam = 0x00006D617461686B
+    reg1 ma 0 rakho
+    reg2 ma 0x00006D617461686B rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_fileio
+        reg1 ma 1 rakho
+        bulao fn_parse_reg
+        reg1 aur 0 ka muqabla karo
+        agar chota to jao al_kh_imm
+            reg2 ma reg1 rakho
+            reg1 ma 1 rakho
+            bulao fn_enc_mov_rr
+            jao al_kh_call
+        nishan al_kh_imm:
+        reg1 ma 1 rakho
+        bulao fn_parse_int
+        reg2 ma reg1 rakho
+        reg1 ma 1 rakho
+        bulao fn_enc_mov_ri
+        nishan al_kh_call:
+        reg1 ma 0xA1080 rakho
+        bulao fn_emit_call_iat
+        jao al_ret
+
+    nishan al_chk_fileio:
+    # Check "file_" prefix at token 0
+    reg1 ma 0 rakho
+    bulao fn_tok_addr
+    reg4 ma reg1 rakho
+    reg1 ma byte [reg4] rakho
+    bulao fn_to_lower
+    reg1 aur 102 ka muqabla karo
+    agar barabar nahi to jao al_chk_jao
+    reg1 ma byte [reg4 + 4] rakho
+    reg1 aur 95 ka muqabla karo
+    agar barabar nahi to jao al_chk_jao
+        reg1 ma 1 rakho
+        bulao fn_parse_reg
+        bulao fn_enc_push_r
+        reg1 ma 2 rakho
+        bulao fn_parse_reg
+        bulao fn_enc_push_r
+        reg1 ma 3 rakho
+        bulao fn_parse_reg
+        bulao fn_enc_push_r
+        reg1 ma 8 rakho
+        bulao fn_enc_pop_r
+        reg1 ma 2 rakho
+        bulao fn_enc_pop_r
+        reg1 ma 1 rakho
+        bulao fn_enc_pop_r
+        reg1 ma byte [reg4 + 5] rakho
+        bulao fn_to_lower
+        reg1 aur 112 ka muqabla karo
+        agar barabar nahi to jao al_fio_wr
+            reg1 ma [reg14 + 112] rakho
+            bulao fn_emit_call_off
+            jao al_ret
+        nishan al_fio_wr:
+            reg1 ma [reg14 + 120] rakho
+            bulao fn_emit_call_off
+            jao al_ret
+
+    # 5. `jao <label>` ("jao" = 0x006F616A)
+    nishan al_chk_jao:
+    reg1 ma 0 rakho
+    reg2 ma 0x006F616A rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_bulao
+        reg1 ma 0 rakho
+        reg2 ma [reg14 + 24] rakho
+        reg2 aur 2 ka muqabla karo
+        agar barabar nahi to jao al_jao_emit
+            reg1 ma 1 rakho
+            bulao fn_tok_addr
+            bulao fn_lookup_label
+            reg1 aur 0 ka muqabla karo
+            agar bara ya barabar to jao al_jao_emit
+                reg3 ma [reg14 + 40] rakho
+                reg3 ma 1 joro
+                [reg14 + 40] ma reg3 rakho
+                reg1 ma [reg14 + 0] rakho
+        nishan al_jao_emit:
+        bulao fn_emit_jmp_off
+        jao al_ret
+
+    # 6. `bulao <label>` ("bulao" = 0x0000006F616C7562)
+    nishan al_chk_bulao:
+    reg1 ma 0 rakho
+    reg2 ma 0x0000006F616C7562 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_agar
+        reg1 ma 0 rakho
+        reg2 ma [reg14 + 24] rakho
+        reg2 aur 2 ka muqabla karo
+        agar barabar nahi to jao al_bul_emit
+            reg1 ma 1 rakho
+            bulao fn_tok_addr
+            bulao fn_lookup_label
+            reg1 aur 0 ka muqabla karo
+            agar bara ya barabar to jao al_bul_emit
+                reg3 ma [reg14 + 40] rakho
+                reg3 ma 1 joro
+                [reg14 + 40] ma reg3 rakho
+                reg1 ma [reg14 + 0] rakho
+        nishan al_bul_emit:
+        bulao fn_emit_call_off
+        jao al_ret
+
+    # 7. `agar ... to jao <label>` ("agar" = 0x72616761)
+    nishan al_chk_agar:
+    reg1 ma 0 rakho
+    reg2 ma 0x72616761 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_stack
+        reg5 ma 0 rakho
+        # barabar = 0x0072616261726162
+        reg1 ma 1 rakho
+        reg2 ma 0x0072616261726162 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ag_chota
+            # nahi = 0x6968616E
+            reg1 ma 2 rakho
+            reg2 ma 0x6968616E rakho
+            bulao fn_tok_is_word
+            reg1 aur 1 ka muqabla karo
+            agar barabar nahi to jao al_ag_eq
+                reg5 ma 0x85 rakho
+                jao al_ag_emit
+            nishan al_ag_eq:
+                reg5 ma 0x84 rakho
+                jao al_ag_emit
+        nishan al_ag_chota:
+        # chota = 0x00000061746F6863
+        reg1 ma 1 rakho
+        reg2 ma 0x00000061746F6863 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ag_bara
+            # ya = 0x6179
+            reg1 ma 2 rakho
+            reg2 ma 0x6179 rakho
+            bulao fn_tok_is_word
+            reg1 aur 1 ka muqabla karo
+            agar barabar nahi to jao al_ag_lt
+                reg5 ma 0x8E rakho
+                jao al_ag_emit
+            nishan al_ag_lt:
+                reg5 ma 0x8C rakho
+                jao al_ag_emit
+        nishan al_ag_bara:
+        # bara = 0x61726162
+        reg1 ma 1 rakho
+        reg2 ma 0x61726162 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_chk_stack
+            reg1 ma 2 rakho
+            reg2 ma 0x6179 rakho
+            bulao fn_tok_is_word
+            reg1 aur 1 ka muqabla karo
+            agar barabar nahi to jao al_ag_gt
+                reg5 ma 0x8D rakho
+                jao al_ag_emit
+            nishan al_ag_gt:
+                reg5 ma 0x8F rakho
+        nishan al_ag_emit:
+        reg2 ma 0 rakho
+        reg3 ma [reg14 + 24] rakho
+        reg3 aur 2 ka muqabla karo
+        agar barabar nahi to jao al_ag_do
+            reg1 ma [reg14 + 56] rakho
+            reg1 sa 1 ghatao
+            bulao fn_tok_addr
+            bulao fn_lookup_label
+            reg2 ma reg1 rakho
+            reg2 aur 0 ka muqabla karo
+            agar bara ya barabar to jao al_ag_do
+                reg3 ma [reg14 + 40] rakho
+                reg3 ma 1 joro
+                [reg14 + 40] ma reg3 rakho
+                reg2 ma [reg14 + 0] rakho
+        nishan al_ag_do:
+        reg1 ma reg5 rakho
+        bulao fn_emit_jcc_off
+        jao al_ret
+
+    # 8. `stack par <reg> rakho` / `stack sa <reg> nikalo` ("stack" = 0x0000006B63617473)
+    nishan al_chk_stack:
+    reg1 ma 0 rakho
+    reg2 ma 0x0000006B63617473 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_lafz
+        reg1 ma 2 rakho
+        bulao fn_parse_reg
+        reg4 ma reg1 rakho
+        # par = 0x726170
+        reg1 ma 1 rakho
+        reg2 ma 0x726170 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_stk_pop
+            reg1 ma reg4 rakho
+            bulao fn_enc_push_r
+            jao al_ret
+        nishan al_stk_pop:
+            reg1 ma reg4 rakho
+            bulao fn_enc_pop_r
+            jao al_ret
+
+    # 9. `lafz "..." dikhao` ("lafz" = 0x7A66616C)
+    nishan al_chk_lafz:
+    reg1 ma 0 rakho
+    reg2 ma 0x7A66616C rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_lafz_joro
+        reg1 ma [reg14 + 48] rakho
+        reg1 aur 0 ka muqabla karo
+        agar barabar nahi to jao al_ret
+        reg4 ma [reg14 + 8] rakho
+        reg4 aur 130000 ka muqabla karo
+        agar bara ya barabar to jao al_ret
+        reg5 ma [reg14 + 72] rakho
+        reg3 ma [reg14 + 24] rakho
+        reg3 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_lf_p2
+            # Copy STR_TMP -> RDATA_BUF + rdataLen + '\n'
+            reg1 ma [reg14 + 0x1800] ka address rakho
+            reg2 ma [reg14 + 0x280000] ka address rakho
+            reg2 ma reg4 joro
+            reg6 ma 0 rakho
+            nishan al_lf_cp:
+                reg6 aur reg5 ka muqabla karo
+                agar bara ya barabar to jao al_lf_nl
+                reg3 ma byte [reg1] rakho
+                [reg2] ma byte reg3 rakho
+                reg1 ma 1 joro
+                reg2 ma 1 joro
+                reg6 ma 1 joro
+                jao al_lf_cp
+            nishan al_lf_nl:
+            reg3 ma 10 rakho
+            [reg2] ma byte reg3 rakho
+        nishan al_lf_p2:
+        reg3 ma reg4 rakho
+        reg3 ma reg5 joro
+        reg3 ma 1 joro
+        [reg14 + 8] ma reg3 rakho
+        # push rcx, rdx; lea rcx, [rip + 0x81000 + strOff]; mov rdx, len+1; call OFF_PRINT_STR; pop rdx, rcx
+        reg1 ma 1 rakho
+        bulao fn_enc_push_r
+        reg1 ma 2 rakho
+        bulao fn_enc_push_r
+        reg1 ma 1 rakho
+        reg2 ma 0x81000 rakho
+        reg2 ma reg4 joro
+        bulao fn_emit_lea_rip
+        reg1 ma 2 rakho
+        reg2 ma reg5 rakho
+        reg2 ma 1 joro
+        bulao fn_enc_mov_ri
+        reg1 ma [reg14 + 88] rakho
+        bulao fn_emit_call_off
+        reg1 ma 2 rakho
+        bulao fn_enc_pop_r
+        reg1 ma 1 rakho
+        bulao fn_enc_pop_r
+        jao al_ret
+
+    # 9b. `lafz_joro <dst>, <left>, <right>` -> Concatenate two C-strings -> ptr in <dst>
+    nishan al_chk_lafz_joro:
+    reg1 ma 0 rakho
+    bulao fn_tok_addr
+    reg4 ma reg1 rakho
+    reg1 ma byte [reg4] rakho
+    bulao fn_to_lower
+    reg1 aur 108 ka muqabla karo
+    agar barabar nahi to jao al_chk_store
+    reg1 ma byte [reg4 + 4] rakho
+    reg1 aur 95 ka muqabla karo
+    agar barabar nahi to jao al_chk_store
+        reg1 ma 1 rakho
+        bulao fn_parse_reg
+        reg5 ma reg1 rakho
+        reg1 ma 2 rakho
+        bulao fn_parse_reg
+        bulao fn_enc_push_r
+        reg1 ma 3 rakho
+        bulao fn_parse_reg
+        bulao fn_enc_push_r
+        reg1 ma 2 rakho
+        bulao fn_enc_pop_r
+        reg1 ma 1 rakho
+        bulao fn_enc_pop_r
+        reg1 ma [reg14 + 336] rakho
+        bulao fn_emit_call_off
+        reg5 aur 0 ka muqabla karo
+        agar barabar to jao al_ret
+        reg1 ma reg5 rakho
+        reg2 ma 0 rakho
+        bulao fn_enc_mov_rr
+        jao al_ret
+
+    # 10. Memory Store: `[base (+disp)] ma [byte] <srcReg> rakho`
+    nishan al_chk_store:
+    reg1 ma 0 rakho
+    bulao fn_tok_addr
+    reg1 ma byte [reg1] rakho
+    reg1 aur 91 ka muqabla karo
+    agar barabar nahi to jao al_chk_reg
+        reg1 ma 0 rakho
+        bulao fn_parse_mem
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_err
+        reg4 ma [reg14 + 168] rakho
+        # skip `ma` -> srcIdx = nextTok + 1
+        reg4 ma 1 joro
+        reg1 ma reg4 rakho
+        reg2 ma 0x65747962 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_st_q
+            reg4 ma 1 joro
+            reg1 ma reg4 rakho
+            bulao fn_parse_reg
+            reg3 ma reg1 rakho
+            reg1 ma [reg14 + 152] rakho
+            reg2 ma [reg14 + 160] rakho
+            bulao fn_enc_mov_mr8
+            jao al_ret
+        nishan al_st_q:
+            reg1 ma reg4 rakho
+            bulao fn_parse_reg
+            reg2 ma reg1 rakho
+            reg1 ma 0x89 rakho
+            reg3 ma [reg14 + 152] rakho
+            reg4 ma [reg14 + 160] rakho
+            bulao fn_enc_mem_op
+            jao al_ret
+
+    # 11. Register-first instructions
+    nishan al_chk_reg:
+    reg1 ma 0 rakho
+    bulao fn_parse_reg
+    reg1 aur 0 ka muqabla karo
+    agar chota to jao al_err
+    reg6 ma reg1 rakho
+
+    # 11a. `<reg> dikhao` ("dikhao" = 0x00006F61686B6964)
+    reg1 ma 1 rakho
+    reg2 ma 0x00006F61686B6964 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_ma
+        reg6 aur 0 ka muqabla karo
+        agar barabar to jao al_dk_rax
+            reg1 ma 0 rakho
+            bulao fn_enc_push_r
+            reg1 ma 0 rakho
+            reg2 ma reg6 rakho
+            bulao fn_enc_mov_rr
+            reg1 ma [reg14 + 96] rakho
+            bulao fn_emit_call_off
+            reg1 ma 0 rakho
+            bulao fn_enc_pop_r
+            jao al_ret
+        nishan al_dk_rax:
+            reg1 ma [reg14 + 96] rakho
+            bulao fn_emit_call_off
+            jao al_ret
+
+    # 11a2. `<reg> lafz_dikhao` -> Print null-terminated C-string at pointer <reg> + '\n'
+    nishan al_chk_ma:
+    reg1 ma 1 rakho
+    bulao fn_tok_addr
+    reg4 ma reg1 rakho
+    reg1 ma byte [reg4] rakho
+    bulao fn_to_lower
+    reg1 aur 108 ka muqabla karo
+    agar barabar nahi to jao al_chk_ma_real
+    reg1 ma byte [reg4 + 4] rakho
+    reg1 aur 95 ka muqabla karo
+    agar barabar nahi to jao al_chk_ma_real
+        reg1 ma 1 rakho
+        bulao fn_enc_push_r
+        reg1 ma 1 rakho
+        reg2 ma reg6 rakho
+        bulao fn_enc_mov_rr
+        reg1 ma [reg14 + 328] rakho
+        bulao fn_emit_call_off
+        reg1 ma 1 rakho
+        bulao fn_enc_pop_r
+        jao al_ret
+
+    # 11b. `<reg> ma ...` ("ma" = 0x616D)
+    nishan al_chk_ma_real:
+    reg1 ma 1 rakho
+    reg2 ma 0x616D rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_sa
+        reg5 ma [reg14 + 56] rakho
+        reg5 sa 1 ghatao
+        # `... joro` ("joro" = 0x6F726F6A)
+        reg1 ma reg5 rakho
+        reg2 ma 0x6F726F6A rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ma_rakho
+            reg1 ma 2 rakho
+            bulao fn_parse_reg
+            reg1 aur 0 ka muqabla karo
+            agar chota to jao al_add_imm
+                reg3 ma reg1 rakho
+                reg2 ma reg6 rakho
+                reg1 ma 0x01 rakho
+                bulao fn_enc_alu_rr
+                jao al_ret
+            nishan al_add_imm:
+                reg1 ma 2 rakho
+                bulao fn_parse_int
+                reg3 ma reg1 rakho
+                reg2 ma reg6 rakho
+                reg1 ma 0 rakho
+                bulao fn_enc_alu_ri
+                jao al_ret
+        nishan al_ma_rakho:
+        # `... rakho` ("rakho" = 0x0000006F686B6172)
+        # Case 0: `<dst> ma lafz "..." rakho` -> load real null-terminated .rdata string pointer!
+        reg1 ma 2 rakho
+        reg2 ma 0x7A66616C rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_rk_byte
+            reg1 ma [reg14 + 48] rakho
+            reg1 aur 0 ka muqabla karo
+            agar barabar nahi to jao al_ret
+            reg4 ma [reg14 + 8] rakho
+            reg4 aur 130000 ka muqabla karo
+            agar bara ya barabar to jao al_ret
+            reg5 ma [reg14 + 72] rakho
+            reg3 ma [reg14 + 24] rakho
+            reg3 aur 1 ka muqabla karo
+            agar barabar nahi to jao al_rlf_p2
+                reg1 ma [reg14 + 0x1800] ka address rakho
+                reg2 ma [reg14 + 0x280000] ka address rakho
+                reg2 ma reg4 joro
+                reg7 ma 0 rakho
+                nishan al_rlf_cp:
+                    reg7 aur reg5 ka muqabla karo
+                    agar bara ya barabar to jao al_rlf_nul
+                    reg3 ma byte [reg1] rakho
+                    [reg2] ma byte reg3 rakho
+                    reg1 ma 1 joro
+                    reg2 ma 1 joro
+                    reg7 ma 1 joro
+                    jao al_rlf_cp
+                nishan al_rlf_nul:
+                reg3 ma 0 rakho
+                [reg2] ma byte reg3 rakho
+            nishan al_rlf_p2:
+            reg3 ma reg4 rakho
+            reg3 ma reg5 joro
+            reg3 ma 1 joro
+            [reg14 + 8] ma reg3 rakho
+            reg1 ma reg6 rakho
+            reg2 ma 0x81000 rakho
+            reg2 ma reg4 joro
+            bulao fn_emit_lea_rip
+            jao al_ret
+        nishan al_rk_byte:
+        # Case 1: byte [m]
+        reg1 ma 2 rakho
+        reg2 ma 0x65747962 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_rk_mem
+            reg1 ma 3 rakho
+            bulao fn_parse_mem
+            reg1 ma reg6 rakho
+            reg2 ma [reg14 + 152] rakho
+            reg3 ma [reg14 + 160] rakho
+            bulao fn_enc_movzx_rm8
+            jao al_ret
+        nishan al_rk_mem:
+        reg1 ma 2 rakho
+        bulao fn_tok_addr
+        reg1 ma byte [reg1] rakho
+        reg1 aur 91 ka muqabla karo
+        agar barabar nahi to jao al_rk_reg
+            reg1 ma 2 rakho
+            bulao fn_parse_mem
+            # Check `ka` (0x616B) at memNextTok -> LEA!
+            reg1 ma [reg14 + 168] rakho
+            reg2 ma 0x616B rakho
+            bulao fn_tok_is_word
+            reg1 aur 1 ka muqabla karo
+            agar barabar nahi to jao al_rk_load
+                reg1 ma 0x8D rakho
+                reg2 ma reg6 rakho
+                reg3 ma [reg14 + 152] rakho
+                reg4 ma [reg14 + 160] rakho
+                bulao fn_enc_mem_op
+                jao al_ret
+            nishan al_rk_load:
+                reg1 ma 0x8B rakho
+                reg2 ma reg6 rakho
+                reg3 ma [reg14 + 152] rakho
+                reg4 ma [reg14 + 160] rakho
+                bulao fn_enc_mem_op
+                jao al_ret
+        nishan al_rk_reg:
+        reg1 ma 2 rakho
+        bulao fn_parse_reg
+        reg1 aur 0 ka muqabla karo
+        agar chota to jao al_rk_imm
+            reg2 ma reg1 rakho
+            reg1 ma reg6 rakho
+            bulao fn_enc_mov_rr
+            jao al_ret
+        nishan al_rk_imm:
+        reg1 ma 2 rakho
+        bulao fn_parse_int
+        reg2 ma reg1 rakho
+        reg1 ma reg6 rakho
+        bulao fn_enc_mov_ri
+        jao al_ret
+
+    # 11c. `<reg> sa <src/imm> ghatao` ("sa" = 0x6173)
+    nishan al_chk_sa:
+    reg1 ma 1 rakho
+    reg2 ma 0x6173 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_ko
+        reg1 ma 2 rakho
+        bulao fn_parse_reg
+        reg1 aur 0 ka muqabla karo
+        agar chota to jao al_sub_imm
+            reg3 ma reg1 rakho
+            reg2 ma reg6 rakho
+            reg1 ma 0x29 rakho
+            bulao fn_enc_alu_rr
+            jao al_ret
+        nishan al_sub_imm:
+            reg1 ma 2 rakho
+            bulao fn_parse_int
+            reg3 ma reg1 rakho
+            reg2 ma reg6 rakho
+            reg1 ma 5 rakho
+            bulao fn_enc_alu_ri
+            jao al_ret
+
+    # 11d. `<reg> ko ...` ("ko" = 0x6F6B): zarb, taqseem, baki, bayen, dayen
+    nishan al_chk_ko:
+    reg1 ma 1 rakho
+    reg2 ma 0x6F6B rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_aur
+        reg5 ma [reg14 + 56] rakho
+        reg5 sa 2 ghatao
+        # zarb = 0x6272617A
+        reg1 ma reg5 rakho
+        reg2 ma 0x6272617A rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ko_div
+            reg1 ma 2 rakho
+            bulao fn_parse_reg
+            reg1 aur 0 ka muqabla karo
+            agar chota to jao al_mul_imm
+                reg2 ma reg1 rakho
+                reg1 ma reg6 rakho
+                bulao fn_enc_imul_rr
+                jao al_ret
+            nishan al_mul_imm:
+                reg1 ma 2 rakho
+                bulao fn_parse_int
+                reg2 ma reg1 rakho
+                reg1 ma reg6 rakho
+                bulao fn_enc_imul_ri
+                jao al_ret
+        nishan al_ko_div:
+        # taqseem = 0x006D656573716174
+        reg1 ma reg5 rakho
+        reg2 ma 0x006D656573716174 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ko_mod
+            reg1 ma 2 rakho
+            bulao fn_parse_reg
+            reg2 ma reg1 rakho
+            reg1 ma 11 rakho
+            bulao fn_enc_mov_rr
+            reg6 aur 0 ka muqabla karo
+            agar barabar to jao al_div_go
+            reg1 ma 0 rakho
+            reg2 ma reg6 rakho
+            bulao fn_enc_mov_rr
+            nishan al_div_go:
+            reg1 ma 11 rakho
+            bulao fn_enc_idiv_r
+            reg6 aur 0 ka muqabla karo
+            agar barabar to jao al_ret
+            reg1 ma reg6 rakho
+            reg2 ma 0 rakho
+            bulao fn_enc_mov_rr
+            jao al_ret
+        nishan al_ko_mod:
+        # baki = 0x696B6162
+        reg1 ma reg5 rakho
+        reg2 ma 0x696B6162 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ko_shl
+            reg1 ma 2 rakho
+            bulao fn_parse_reg
+            reg2 ma reg1 rakho
+            reg1 ma 11 rakho
+            bulao fn_enc_mov_rr
+            reg6 aur 0 ka muqabla karo
+            agar barabar to jao al_mod_go
+            reg1 ma 0 rakho
+            reg2 ma reg6 rakho
+            bulao fn_enc_mov_rr
+            nishan al_mod_go:
+            reg1 ma 11 rakho
+            bulao fn_enc_idiv_r
+            reg1 ma reg6 rakho
+            reg2 ma 2 rakho
+            bulao fn_enc_mov_rr
+            jao al_ret
+        nishan al_ko_shl:
+        # bayen = 0x0000006E65796162
+        reg1 ma reg5 rakho
+        reg2 ma 0x0000006E65796162 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ko_shr
+            reg1 ma 2 rakho
+            bulao fn_parse_int
+            reg3 ma reg1 rakho
+            reg2 ma reg6 rakho
+            reg1 ma 4 rakho
+            bulao fn_enc_shift_ri
+            jao al_ret
+        nishan al_ko_shr:
+        # dayen = 0x0000006E65796164
+        reg1 ma reg5 rakho
+        reg2 ma 0x0000006E65796164 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_err
+            reg1 ma 2 rakho
+            bulao fn_parse_int
+            reg3 ma reg1 rakho
+            reg2 ma reg6 rakho
+            reg1 ma 5 rakho
+            bulao fn_enc_shift_ri
+            jao al_ret
+
+    # 11e. `<reg> aur <src/imm> ka muqabla karo` ("aur" = 0x727561)
+    nishan al_chk_aur:
+    reg1 ma 1 rakho
+    reg2 ma 0x727561 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_bit
+        reg1 ma 2 rakho
+        bulao fn_parse_reg
+        reg1 aur 0 ka muqabla karo
+        agar chota to jao al_cmp_imm
+            reg3 ma reg1 rakho
+            reg2 ma reg6 rakho
+            reg1 ma 0x39 rakho
+            bulao fn_enc_alu_rr
+            jao al_ret
+        nishan al_cmp_imm:
+            reg1 ma 2 rakho
+            bulao fn_parse_int
+            reg3 ma reg1 rakho
+            reg2 ma reg6 rakho
+            reg1 ma 7 rakho
+            bulao fn_enc_alu_ri
+            jao al_ret
+
+    # 11f. Bitwise & Direct Single-Bit Ops
+    #      `<reg> ka bit <N|reg> on/off/ulat/parho` | `<reg> ke bits ulat karo`
+    nishan al_chk_bit:
+    # Check `<reg> ka bit ...` ("ka"=0x616B, "bit"=0x746962)
+    reg1 ma 1 rakho
+    reg2 ma 0x616B rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_notbits
+    reg1 ma 2 rakho
+    reg2 ma 0x746962 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_notbits
+        reg4 ma 0 rakho
+        reg5 ma 0 rakho
+        reg7 ma 0 rakho
+        # on = 0x6E6F
+        reg1 ma 4 rakho
+        reg2 ma 0x6E6F rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_sb_off
+            reg4 ma 5 rakho
+            reg5 ma 0xAB rakho
+            jao al_sb_go
+        nishan al_sb_off:
+        # off = 0x66666F
+        reg1 ma 4 rakho
+        reg2 ma 0x66666F rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_sb_ulat
+            reg4 ma 6 rakho
+            reg5 ma 0xB3 rakho
+            jao al_sb_go
+        nishan al_sb_ulat:
+        # ulat = 0x74616C75
+        reg1 ma 4 rakho
+        reg2 ma 0x74616C75 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_sb_parho
+            reg4 ma 7 rakho
+            reg5 ma 0xBB rakho
+            jao al_sb_go
+        nishan al_sb_parho:
+        # parho = 0x0000006F68726170
+        reg1 ma 4 rakho
+        reg2 ma 0x0000006F68726170 rakho
+        bulao fn_tok_is_word
+        reg1 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_err
+            reg4 ma 4 rakho
+            reg5 ma 0xA3 rakho
+            reg7 ma 1 rakho
+        nishan al_sb_go:
+        reg1 ma 3 rakho
+        bulao fn_parse_reg
+        reg1 aur 0 ka muqabla karo
+        agar chota to jao al_sb_imm
+            reg3 ma reg1 rakho
+            reg2 ma reg6 rakho
+            reg1 ma reg5 rakho
+            bulao fn_enc_bit_rr
+            jao al_sb_rd
+        nishan al_sb_imm:
+            reg1 ma 3 rakho
+            bulao fn_parse_int
+            reg3 ma reg1 rakho
+            reg2 ma reg6 rakho
+            reg1 ma reg4 rakho
+            bulao fn_enc_bit_ri
+        nishan al_sb_rd:
+        reg7 aur 1 ka muqabla karo
+        agar barabar nahi to jao al_ret
+            reg1 ma reg6 rakho
+            reg2 ma 0 rakho
+            bulao fn_enc_mov_ri
+            reg1 ma 2 rakho
+            reg2 ma reg6 rakho
+            reg3 ma 0 rakho
+            bulao fn_enc_alu_ri
+            jao al_ret
+
+    nishan al_chk_notbits:
+    # `<reg> ke bits ulat karo` ("ke"=0x656B, "bits"=0x73746962)
+    reg1 ma 1 rakho
+    reg2 ma 0x656B rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_bit2
+    reg1 ma 2 rakho
+    reg2 ma 0x73746962 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_chk_bit2
+        reg1 ma reg6 rakho
+        bulao fn_enc_not_r
+        jao al_ret
+
+    nishan al_chk_bit2:
+    # Bitwise: aur_bit, ya_bit, xor_bit
+    reg1 ma 2 rakho
+    bulao fn_parse_reg
+    reg1 aur 0 ka muqabla karo
+    agar chota to jao al_err
+    reg5 ma reg1 rakho
+    reg1 ma 1 rakho
+    reg2 ma 0x007469625F727561 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_bit_or
+        reg1 ma 0x21 rakho
+        reg2 ma reg6 rakho
+        reg3 ma reg5 rakho
+        bulao fn_enc_alu_rr
+        jao al_ret
+    nishan al_bit_or:
+    reg1 ma 1 rakho
+    reg2 ma 0x00007469625F6179 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_bit_xor
+        reg1 ma 0x09 rakho
+        reg2 ma reg6 rakho
+        reg3 ma reg5 rakho
+        bulao fn_enc_alu_rr
+        jao al_ret
+    nishan al_bit_xor:
+    reg1 ma 1 rakho
+    reg2 ma 0x007469625F726F78 rakho
+    bulao fn_tok_is_word
+    reg1 aur 1 ka muqabla karo
+    agar barabar nahi to jao al_err
+        reg1 ma 0x31 rakho
+        reg2 ma reg6 rakho
+        reg3 ma reg5 rakho
+        bulao fn_enc_alu_rr
+        jao al_ret
+
+    nishan al_err:
+    reg1 ma [reg14 + 24] rakho
+    reg1 aur 2 ka muqabla karo
+    agar barabar nahi to jao al_ret
+        lafz "[Bit-Self Syntax Error] Line:" dikhao
+        reg1 ma [reg14 + 32] rakho
+        reg1 dikhao
+        reg1 ma [reg14 + 40] rakho
+        reg1 ma 1 joro
+        [reg14 + 40] ma reg1 rakho
+    nishan al_ret:
+    wapas jao
+
+# ==================== 2-PASS DRIVER ====================
+# fn_run_pass(reg1 = passNum)
+nishan fn_run_pass:
+    [reg14 + 24] ma reg1 rakho
+    reg1 ma 0 rakho
+    [reg14 + 0] ma reg1 rakho
+    [reg14 + 8] ma reg1 rakho
+    [reg14 + 32] ma reg1 rakho
+    reg1 ma [reg14 + 48] rakho
+    reg1 aur 0 ka muqabla karo
+    agar barabar nahi to jao rp_loop_init
+        bulao fn_emit_pe64_runtime
+    nishan rp_loop_init:
+    reg10 ma [reg14 + 0x080000] ka address rakho
+    reg11 ma reg10 rakho
+    reg1 ma [reg14 + 80] rakho
+    reg11 ma reg1 joro
+    nishan rp_lp:
+        reg10 aur reg11 ka muqabla karo
+        agar bara ya barabar to jao rp_end
+        reg12 ma reg10 rakho
+        nishan rp_scan_nl:
+            reg10 aur reg11 ka muqabla karo
+            agar bara ya barabar to jao rp_got_line
+            reg1 ma byte [reg10] rakho
+            reg1 aur 10 ka muqabla karo
+            agar barabar to jao rp_got_line
+            reg10 ma 1 joro
+            jao rp_scan_nl
+        nishan rp_got_line:
+        reg13 ma reg10 rakho
+        reg10 aur reg11 ka muqabla karo
+        agar bara ya barabar to jao rp_do_line
+            reg10 ma 1 joro
+        nishan rp_do_line:
+        reg1 ma [reg14 + 32] rakho
+        reg1 ma 1 joro
+        [reg14 + 32] ma reg1 rakho
+        reg1 ma reg12 rakho
+        reg2 ma reg13 rakho
+        bulao fn_tokenize_line
+        bulao fn_assemble_line
+        jao rp_lp
+    nishan rp_end:
+    reg1 ma [reg14 + 48] rakho
+    reg1 aur 0 ka muqabla karo
+    agar barabar nahi to jao rp_ret
+        reg1 ma 0xC3 rakho
+        bulao fn_emit8
+    nishan rp_ret:
+    wapas jao
+
+# ==================== PE64 STANDALONE .EXE BUILDER ====================
+# Helper: fn_pe_u16(reg1=off, reg2=val), fn_pe_u32(reg1=off, reg2=val), fn_pe_u64(reg1=off, reg2=val)
+nishan fn_pe_u16:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg3 ma [reg14 + 0x320000] ka address rakho
+    reg3 ma reg1 joro
+    [reg3] ma byte reg2 rakho
+    reg2 ko 8 dayen khiskao
+    [reg3 + 1] ma byte reg2 rakho
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+nishan fn_pe_u32:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg3 ma [reg14 + 0x320000] ka address rakho
+    reg3 ma reg1 joro
+    [reg3] ma byte reg2 rakho
+    reg2 ko 8 dayen khiskao
+    [reg3 + 1] ma byte reg2 rakho
+    reg2 ko 8 dayen khiskao
+    [reg3 + 2] ma byte reg2 rakho
+    reg2 ko 8 dayen khiskao
+    [reg3 + 3] ma byte reg2 rakho
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+nishan fn_pe_u64:
+    stack par reg1 rakho
+    stack par reg2 rakho
+    stack par reg3 rakho
+    reg3 ma [reg14 + 0x320000] ka address rakho
+    reg3 ma reg1 joro
+    [reg3] ma reg2 rakho
+    stack sa reg3 nikalo
+    stack sa reg2 nikalo
+    stack sa reg1 nikalo
+    wapas jao
+
+# fn_align512(reg1=v) -> reg1 (at least 512)
+nishan fn_align512:
+    reg1 aur 0 ka muqabla karo
+    agar bara to jao a512_go
+    reg1 ma 512 rakho
+    wapas jao
+    nishan a512_go:
+    reg1 ma 511 joro
+    reg1 ko 9 dayen khiskao
+    reg1 ko 9 bayen khiskao
+    wapas jao
+
+# fn_write_pe64() -> reg1 = totalFileSz
+nishan fn_write_pe64:
+    reg1 ma [reg14 + 0] rakho
+    bulao fn_align512
+    reg7 ma reg1 rakho
+    reg1 ma [reg14 + 8] rakho
+    bulao fn_align512
+    reg8 ma reg1 rakho
+    # textFileOff = 0x200, rdataFileOff = 0x200 + textFileSz, idataFileOff = rdataFileOff + rdataFileSz
+    reg9 ma 0x200 rakho
+    reg9 ma reg7 joro
+    reg10 ma reg9 rakho
+    reg10 ma reg8 joro
+    reg11 ma reg10 rakho
+    reg11 ma 0x200 joro
+    # Zero PE_BUF [0..totalFileSz)
+    reg1 ma [reg14 + 0x320000] ka address rakho
+    reg2 ma 0 rakho
+    reg3 ma 0 rakho
+    nishan pe_zero:
+        reg2 aur reg11 ka muqabla karo
+        agar bara ya barabar to jao pe_hdrs
+        [reg1] ma byte reg3 rakho
+        reg1 ma 1 joro
+        reg2 ma 1 joro
+        jao pe_zero
+    nishan pe_hdrs:
+    # DOS Header "MZ" + e_lfanew = 0x80
+    reg1 ma 0 rakho
+    reg2 ma 0x5A4D rakho
+    bulao fn_pe_u16
+    reg1 ma 0x3C rakho
+    reg2 ma 0x80 rakho
+    bulao fn_pe_u32
+    # PE Signature "PE\0\0"
+    reg1 ma 0x80 rakho
+    reg2 ma 0x4550 rakho
+    bulao fn_pe_u32
+    # COFF Header
+    reg1 ma 0x84 rakho
+    reg2 ma 0x8664 rakho
+    bulao fn_pe_u16
+    reg1 ma 0x86 rakho
+    reg2 ma 3 rakho
+    bulao fn_pe_u16
+    reg1 ma 0x94 rakho
+    reg2 ma 0xF0 rakho
+    bulao fn_pe_u16
+    reg1 ma 0x96 rakho
+    reg2 ma 0x0022 rakho
+    bulao fn_pe_u16
+    # Optional Header PE32+
+    reg1 ma 0x98 rakho
+    reg2 ma 0x020B rakho
+    bulao fn_pe_u16
+    reg1 ma 0x9C rakho
+    reg2 ma reg7 rakho
+    bulao fn_pe_u32
+    reg1 ma 0xA8 rakho
+    reg2 ma 0x1000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0xAC rakho
+    reg2 ma 0x1000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0xB0 rakho
+    reg2 ma 0x140000000 rakho
+    bulao fn_pe_u64
+    reg1 ma 0xB8 rakho
+    reg2 ma 0x1000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0xBC rakho
+    reg2 ma 0x200 rakho
+    bulao fn_pe_u32
+    reg1 ma 0xC0 rakho
+    reg2 ma 6 rakho
+    bulao fn_pe_u16
+    reg1 ma 0xC8 rakho
+    reg2 ma 6 rakho
+    bulao fn_pe_u16
+    reg1 ma 0xD0 rakho
+    reg2 ma 0xA2000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0xD4 rakho
+    reg2 ma 0x200 rakho
+    bulao fn_pe_u32
+    reg1 ma 0xDC rakho
+    reg2 ma 3 rakho
+    bulao fn_pe_u16
+    reg1 ma 0xE0 rakho
+    reg2 ma 0x100000 rakho
+    bulao fn_pe_u64
+    reg1 ma 0xE8 rakho
+    reg2 ma 0x10000 rakho
+    bulao fn_pe_u64
+    reg1 ma 0xF0 rakho
+    reg2 ma 0x100000 rakho
+    bulao fn_pe_u64
+    reg1 ma 0xF8 rakho
+    reg2 ma 0x1000 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x104 rakho
+    reg2 ma 16 rakho
+    bulao fn_pe_u32
+    # DataDirectory[1]: Import Table
+    reg1 ma 0x110 rakho
+    reg2 ma 0xA1000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x114 rakho
+    reg2 ma 40 rakho
+    bulao fn_pe_u32
+    # DataDirectory[12]: IAT
+    reg1 ma 0x168 rakho
+    reg2 ma 0xA1080 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x16C rakho
+    reg2 ma 72 rakho
+    bulao fn_pe_u32
+
+    # Section 1: .text (".text\0\0\0" = 0x000000747865742E)
+    reg1 ma 0x188 rakho
+    reg2 ma 0x000000747865742E rakho
+    bulao fn_pe_u64
+    reg1 ma 0x190 rakho
+    reg2 ma 0x80000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x194 rakho
+    reg2 ma 0x1000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x198 rakho
+    reg2 ma reg7 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x19C rakho
+    reg2 ma 0x200 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1AC rakho
+    reg2 ma 0x60000020 rakho
+    bulao fn_pe_u32
+
+    # Section 2: .rdata (".rdata\0\0" = 0x000061746164722E)
+    reg1 ma 0x1B0 rakho
+    reg2 ma 0x000061746164722E rakho
+    bulao fn_pe_u64
+    reg1 ma 0x1B8 rakho
+    reg2 ma 0x20000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1BC rakho
+    reg2 ma 0x81000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1C0 rakho
+    reg2 ma reg8 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1C4 rakho
+    reg2 ma reg9 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1D4 rakho
+    reg2 ma 0x40000040 rakho
+    bulao fn_pe_u32
+
+    # Section 3: .idata (".idata\0\0" = 0x000061746164692E)
+    reg1 ma 0x1D8 rakho
+    reg2 ma 0x000061746164692E rakho
+    bulao fn_pe_u64
+    reg1 ma 0x1E0 rakho
+    reg2 ma 0x1000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1E4 rakho
+    reg2 ma 0xA1000 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1E8 rakho
+    reg2 ma 0x200 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1EC rakho
+    reg2 ma reg10 rakho
+    bulao fn_pe_u32
+    reg1 ma 0x1FC rakho
+    reg2 ma 0xC0000040 rakho
+    bulao fn_pe_u32
+
+    # Copy .text bytes -> PE_BUF + 0x200
+    reg1 ma [reg14 + 0x2A0000] ka address rakho
+    reg2 ma [reg14 + 0x320200] ka address rakho
+    reg3 ma [reg14 + 0] rakho
+    reg4 ma 0 rakho
+    nishan pe_cp_t:
+        reg4 aur reg3 ka muqabla karo
+        agar bara ya barabar to jao pe_cp_r_init
+        reg5 ma byte [reg1] rakho
+        [reg2] ma byte reg5 rakho
+        reg1 ma 1 joro
+        reg2 ma 1 joro
+        reg4 ma 1 joro
+        jao pe_cp_t
+    nishan pe_cp_r_init:
+    reg1 ma [reg14 + 0x280000] ka address rakho
+    reg2 ma [reg14 + 0x320000] ka address rakho
+    reg2 ma reg9 joro
+    reg3 ma [reg14 + 8] rakho
+    reg4 ma 0 rakho
+    nishan pe_cp_r:
+        reg4 aur reg3 ka muqabla karo
+        agar bara ya barabar to jao pe_idata
+        reg5 ma byte [reg1] rakho
+        [reg2] ma byte reg5 rakho
+        reg1 ma 1 joro
+        reg2 ma 1 joro
+        reg4 ma 1 joro
+        jao pe_cp_r
+
+    # Build .idata at reg10 (8 kernel32.dll APIs — identical to bit_asm.zvan!)
+    nishan pe_idata:
+    reg1 ma reg10 rakho
+    reg2 ma 0xA1030 rakho
+    bulao fn_pe_u32
+    reg1 ma reg10 rakho
+    reg1 ma 0x0C joro
+    reg2 ma 0xA10D0 rakho
+    bulao fn_pe_u32
+    reg1 ma reg10 rakho
+    reg1 ma 0x10 joro
+    reg2 ma 0xA1080 rakho
+    bulao fn_pe_u32
+    # ILT (+0x30) & IAT (+0x80)
+    reg1 ma reg10 rakho
+    reg1 ma 0x30 joro
+    reg2 ma 0xA10E0 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x50 joro
+    bulao fn_pe_u64
+    reg1 ma reg10 rakho
+    reg1 ma 0x38 joro
+    reg2 ma 0xA10F0 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x50 joro
+    bulao fn_pe_u64
+    reg1 ma reg10 rakho
+    reg1 ma 0x40 joro
+    reg2 ma 0xA1100 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x50 joro
+    bulao fn_pe_u64
+    reg1 ma reg10 rakho
+    reg1 ma 0x48 joro
+    reg2 ma 0xA1110 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x50 joro
+    bulao fn_pe_u64
+    reg1 ma reg10 rakho
+    reg1 ma 0x50 joro
+    reg2 ma 0xA1124 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x50 joro
+    bulao fn_pe_u64
+    reg1 ma reg10 rakho
+    reg1 ma 0x58 joro
+    reg2 ma 0xA1134 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x50 joro
+    bulao fn_pe_u64
+    reg1 ma reg10 rakho
+    reg1 ma 0x60 joro
+    reg2 ma 0xA1140 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x50 joro
+    bulao fn_pe_u64
+    reg1 ma reg10 rakho
+    reg1 ma 0x68 joro
+    reg2 ma 0xA1150 rakho
+    bulao fn_pe_u64
+    reg1 ma 0x50 joro
+    bulao fn_pe_u64
+    # "KERNEL32.dll" at +0xD0
+    reg1 ma reg10 rakho
+    reg1 ma 0xD0 joro
+    reg2 ma 0x32334C454E52454B rakho
+    bulao fn_pe_u64
+    reg1 ma 8 joro
+    reg2 ma 0x000000006C6C642E rakho
+    bulao fn_pe_u64
+    # "ExitProcess" at +0xE2
+    reg1 ma reg10 rakho
+    reg1 ma 0xE2 joro
+    reg2 ma 0x636F725074697845 rakho
+    bulao fn_pe_u64
+    reg1 ma 8 joro
+    reg2 ma 0x0000000000737365 rakho
+    bulao fn_pe_u64
+    # "GetStdHandle" at +0xF2
+    reg1 ma reg10 rakho
+    reg1 ma 0xF2 joro
+    reg2 ma 0x6148647453746547 rakho
+    bulao fn_pe_u64
+    reg1 ma 8 joro
+    reg2 ma 0x00000000656C646E rakho
+    bulao fn_pe_u64
+    # "WriteFile" at +0x102
+    reg1 ma reg10 rakho
+    reg1 ma 0x102 joro
+    reg2 ma 0x6C69466574697257 rakho
+    bulao fn_pe_u64
+    reg1 ma 8 joro
+    reg2 ma 0x0000000000000065 rakho
+    bulao fn_pe_u64
+    # "GetCommandLineA" at +0x112
+    reg1 ma reg10 rakho
+    reg1 ma 0x112 joro
+    reg2 ma 0x616D6D6F43746547 rakho
+    bulao fn_pe_u64
+    reg1 ma 8 joro
+    reg2 ma 0x0041656E694C646E rakho
+    bulao fn_pe_u64
+    # "CreateFileA" at +0x126
+    reg1 ma reg10 rakho
+    reg1 ma 0x126 joro
+    reg2 ma 0x6946657461657243 rakho
+    bulao fn_pe_u64
+    reg1 ma 8 joro
+    reg2 ma 0x000000000041656C rakho
+    bulao fn_pe_u64
+    # "ReadFile" at +0x136
+    reg1 ma reg10 rakho
+    reg1 ma 0x136 joro
+    reg2 ma 0x656C694664616552 rakho
+    bulao fn_pe_u64
+    # "CloseHandle" at +0x142
+    reg1 ma reg10 rakho
+    reg1 ma 0x142 joro
+    reg2 ma 0x6E614865736F6C43 rakho
+    bulao fn_pe_u64
+    reg1 ma 8 joro
+    reg2 ma 0x0000000000656C64 rakho
+    bulao fn_pe_u64
+    # "VirtualAlloc" at +0x152
+    reg1 ma reg10 rakho
+    reg1 ma 0x152 joro
+    reg2 ma 0x416C617574726956 rakho
+    bulao fn_pe_u64
+    reg1 ma 8 joro
+    reg2 ma 0x00000000636F6C6C rakho
+    bulao fn_pe_u64
+
+    reg1 ma reg11 rakho
+    wapas jao
+
+# ==================== CLI ARGUMENT PARSER ====================
+# fn_parse_cli() -> reg1 = 1 if input file found, 0 else
+# Uses Win64 callee-saved regs: reg11=argIdx, reg12=hasIn, reg13=hasOut
+nishan fn_parse_cli:
+    reg11 ma 1 rakho
+    reg12 ma 0 rakho
+    reg13 ma 0 rakho
+    nishan cli_lp:
+        reg2 ma [reg14 + 0x0C00] ka address rakho
+        arg_lo reg11, reg2
+        reg1 aur 0 ka muqabla karo
+        agar barabar to jao cli_done
+        reg3 ma [reg14 + 0x0C00] ka address rakho
+        reg4 ma byte [reg3] rakho
+        reg5 ma byte [reg3 + 1] rakho
+        reg6 ma byte [reg3 + 2] rakho
+        # Check "-o"
+        reg4 aur 45 ka muqabla karo
+        agar barabar nahi to jao cli_in
+        reg5 aur 111 ka muqabla karo
+        agar barabar nahi to jao cli_chk_bin
+        reg6 aur 0 ka muqabla karo
+        agar barabar nahi to jao cli_chk_bin
+            reg11 ma 1 joro
+            reg2 ma [reg14 + 0x0800] ka address rakho
+            arg_lo reg11, reg2
+            reg13 ma 1 rakho
+            reg11 ma 1 joro
+            jao cli_lp
+        nishan cli_chk_bin:
+        reg5 aur 45 ka muqabla karo
+        agar barabar nahi to jao cli_next
+        reg6 aur 98 ka muqabla karo
+        agar barabar nahi to jao cli_next
+            reg1 ma 1 rakho
+            [reg14 + 48] ma reg1 rakho
+            reg11 ma 1 joro
+            jao cli_lp
+        nishan cli_in:
+        reg12 aur 0 ka muqabla karo
+        agar barabar nahi to jao cli_next
+            # Copy ARG_TMP -> IN_PATH
+            reg1 ma [reg14 + 0x0C00] ka address rakho
+            reg2 ma [reg14 + 0x0400] ka address rakho
+            nishan cli_cp_in:
+                reg4 ma byte [reg1] rakho
+                [reg2] ma byte reg4 rakho
+                reg4 aur 0 ka muqabla karo
+                agar barabar to jao cli_got_in
+                reg1 ma 1 joro
+                reg2 ma 1 joro
+                jao cli_cp_in
+            nishan cli_got_in:
+            reg12 ma 1 rakho
+        nishan cli_next:
+        reg11 ma 1 joro
+        jao cli_lp
+    nishan cli_done:
+    reg12 aur 0 ka muqabla karo
+    agar barabar to jao cli_no_in
+    reg13 aur 1 ka muqabla karo
+    agar barabar to jao cli_ok
+    # Default OUT_PATH = IN_PATH + ".exe"
+    reg1 ma [reg14 + 0x0400] ka address rakho
+    reg2 ma [reg14 + 0x0800] ka address rakho
+    nishan cli_def_cp:
+        reg4 ma byte [reg1] rakho
+        reg4 aur 0 ka muqabla karo
+        agar barabar to jao cli_def_ext
+        [reg2] ma byte reg4 rakho
+        reg1 ma 1 joro
+        reg2 ma 1 joro
+        jao cli_def_cp
+    nishan cli_def_ext:
+    reg4 ma 46 rakho
+    [reg2] ma byte reg4 rakho
+    reg4 ma 101 rakho
+    [reg2 + 1] ma byte reg4 rakho
+    reg4 ma 120 rakho
+    [reg2 + 2] ma byte reg4 rakho
+    reg4 ma 101 rakho
+    [reg2 + 3] ma byte reg4 rakho
+    reg4 ma 0 rakho
+    [reg2 + 4] ma byte reg4 rakho
+    nishan cli_ok:
+    reg1 ma 1 rakho
+    wapas jao
+    nishan cli_no_in:
+    reg1 ma 0 rakho
+    wapas jao

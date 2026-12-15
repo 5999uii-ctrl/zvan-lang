@@ -1,0 +1,2241 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# ==============================================================================
+# BIT ASSEMBLER (v1.0) — Written 100% in Pure Native Zvan (!VM.!GC)
+# Pure Roman Urdu x86-64 Assembly Language -> Direct Machine Code & PE64 .exe!
+# Zero NASM! Zero GCC! Zero External Assembler! Zero VM! Zero GC!
+#
+# Usage:
+#   bit.exe <source.bit> [-o <output.exe>] [--bin]
+# ==============================================================================
+
+extern fn GetCommandLineA() from "kernel32.dll"
+extern fn strncpy(dst, src, n) from "msvcrt.dll"
+extern fn fopen(path, mode) from "msvcrt.dll"
+extern fn fread(buf, esz, cnt, fp) from "msvcrt.dll"
+extern fn fwrite(buf, esz, cnt, fp) from "msvcrt.dll"
+extern fn fclose(fp) from "msvcrt.dll"
+extern fn putchar(ch) from "msvcrt.dll"
+
+# ==================== 4MB ZERO-GC FLAT RAM MAP ====================
+# 0x001000 : Raw CLI command line
+# 0x002000 : Input .bit file path
+# 0x002400 : Output .exe / .bin file path
+# 0x003000 : Token buffer for current line (up to 32 tokens, each 64 bytes -> 0x003000..0x003800)
+# 0x004000 : Temp string literal buffer for current line (1024 bytes)
+# 0x010000 : Source .bit file bytes (256 KB: 0x010000..0x050000)
+# 0x050000 : Label Table (up to 1024 labels, each 48 bytes: 40B name + 8B offset)
+# 0x070000 : String Data (.rdata) buffer (64 KB: 0x070000..0x080000)
+# 0x080000 : Emitted x86-64 Machine Code (.text) buffer (256 KB: 0x080000..0x0C0000)
+# 0x0C0000 : Final PE64 Executable File buffer (512 KB: 0x0C0000..0x140000)
+
+CMD_BUF    = 0x001000
+IN_PATH    = 0x002000
+OUT_PATH   = 0x002400
+TOK_BUF    = 0x003000
+STR_TMP    = 0x004000
+LBL_TABLE  = 0x010000
+SRC_BUF    = 0x080000
+RDATA_BUF  = 0x200000
+CODE_BUF   = 0x220000
+PE_BUF     = 0x2A0000
+
+# Global Assembler State
+codeLen    = 0
+rdataLen   = 0
+lblCount   = 0
+passNum    = 1
+lineNum    = 0
+errCount   = 0
+binMode    = 0
+tokCount   = 0
+strLitLen  = 0
+hasStrLit  = 0
+
+# Fixed layout constants for PE64 .exe mode (512KB .text, 128KB .rdata, 4KB .idata)
+TEXT_RVA       = 0x1000
+RDATA_RVA      = 0x81000
+IDATA_RVA      = 0xA1000
+
+# IAT RVAs inside .idata (0xA1000):
+IAT_EXIT_RVA   = 0xA1080
+IAT_STDH_RVA   = 0xA1088
+IAT_WRITE_RVA  = 0xA1090
+IAT_CMD_RVA    = 0xA1098
+IAT_CREATE_RVA = 0xA10A0
+IAT_READ_RVA   = 0xA10A8
+IAT_CLOSE_RVA  = 0xA10B0
+IAT_VALLOC_RVA = 0xA10B8
+
+# Offsets inside .text (relative to TEXT_RVA) for runtime helpers
+OFF_PRINT_I64  = 0
+OFF_PRINT_STR  = 0
+OFF_PRINT_CSTR = 0
+OFF_STR_CONCAT = 0
+OFF_VALLOC     = 0
+OFF_GET_ARG    = 0
+OFF_READ_FILE  = 0
+OFF_WRITE_FILE = 0
+OFF_USER_MAIN  = 0
+
+# ==================== LOW-LEVEL CODE EMITTERS (WITH BOUNDS CHECKS) ====================
+fn emit8(b)
+    if codeLen >= 524280
+        if errCount == 0
+            print "[Bit Security Error] Code size exceeded 512 KB .text limit!"
+        end
+        errCount += 1
+        return 0
+    end
+    if passNum == 2
+        ram8[CODE_BUF + codeLen] = b & 0xFF
+    end
+    codeLen += 1
+    return 0
+end
+
+fn emit16(w)
+    emit8(w & 0xFF)
+    emit8((w >> 8) & 0xFF)
+    return 0
+end
+
+fn emit32(d)
+    emit8(d & 0xFF)
+    emit8((d >> 8) & 0xFF)
+    emit8((d >> 16) & 0xFF)
+    emit8((d >> 24) & 0xFF)
+    return 0
+end
+
+fn emit64(q)
+    emit32(q & 0xFFFFFFFF)
+    emit32((q >> 32) & 0xFFFFFFFF)
+    return 0
+end
+
+fn emit_rex(w, r, x, b)
+    emit8(0x40 | ((w & 1) << 3) | ((r & 1) << 2) | ((x & 1) << 1) | (b & 1))
+    return 0
+end
+
+fn emit_modrm(modv, regv, rmv)
+    emit8(((modv & 3) << 6) | ((regv & 7) << 3) | (rmv & 7))
+    return 0
+end
+
+# Emit RIP-relative indirect CALL: call [rip + disp32] -> FF 15 disp32
+fn emit_call_iat(iatRva)
+    nextRva = TEXT_RVA + codeLen + 6
+    disp = iatRva - nextRva
+    emit8(0xFF)
+    emit8(0x15)
+    emit32(disp)
+    return 0
+end
+
+# Emit RIP-relative LEA: lea reg, [rip + disp32]
+fn emit_lea_rip(regId, targetRva)
+    nextRva = TEXT_RVA + codeLen + 7
+    disp = targetRva - nextRva
+    emit_rex(1, (regId >> 3) & 1, 0, 0)
+    emit8(0x8D)
+    emit_modrm(0, regId & 7, 5)
+    emit32(disp)
+    return 0
+end
+
+# Emit direct relative CALL to code offset
+fn emit_call_off(targetOff)
+    nextOff = codeLen + 5
+    disp = targetOff - nextOff
+    emit8(0xE8)
+    emit32(disp)
+    return 0
+end
+
+# Emit direct relative JMP to code offset
+fn emit_jmp_off(targetOff)
+    nextOff = codeLen + 5
+    disp = targetOff - nextOff
+    emit8(0xE9)
+    emit32(disp)
+    return 0
+end
+
+# Emit conditional Jcc rel32 (cc: 0x84=JE, 0x85=JNE, 0x8C=JL, 0x8E=JLE, 0x8F=JG, 0x8D=JGE)
+fn emit_jcc_off(cc, targetOff)
+    nextOff = codeLen + 6
+    disp = targetOff - nextOff
+    emit8(0x0F)
+    emit8(cc)
+    emit32(disp)
+    return 0
+end
+
+# Emit ModRM + optional SIB + disp for [base + disp]
+fn emit_mem_modrm(regField, baseReg, disp)
+    baseLo = baseReg & 7
+    if disp == 0 and baseLo != 5
+        emit_modrm(0, regField, baseLo)
+        if baseLo == 4
+            emit8(0x24)
+        end
+    elif disp >= -128 and disp <= 127
+        emit_modrm(1, regField, baseLo)
+        if baseLo == 4
+            emit8(0x24)
+        end
+        emit8(disp & 0xFF)
+    else
+        emit_modrm(2, regField, baseLo)
+        if baseLo == 4
+            emit8(0x24)
+        end
+        emit32(disp)
+    end
+    return 0
+end
+
+# ==================== X86-64 INSTRUCTION ENCODERS ====================
+# MOV r64, imm64 (or imm32 sign-extended when fits)
+fn enc_mov_ri(dst, imm)
+    if imm >= -2147483648 and imm <= 2147483647
+        emit_rex(1, 0, 0, (dst >> 3) & 1)
+        emit8(0xC7)
+        emit_modrm(3, 0, dst & 7)
+        emit32(imm)
+    else
+        emit_rex(1, 0, 0, (dst >> 3) & 1)
+        emit8(0xB8 + (dst & 7))
+        emit64(imm)
+    end
+    return 0
+end
+
+# MOV r64, r64
+fn enc_mov_rr(dst, src)
+    emit_rex(1, (src >> 3) & 1, 0, (dst >> 3) & 1)
+    emit8(0x89)
+    emit_modrm(3, src & 7, dst & 7)
+    return 0
+end
+
+# MOV r64, [base + disp] (64-bit load)
+fn enc_mov_rm(dst, base, disp)
+    emit_rex(1, (dst >> 3) & 1, 0, (base >> 3) & 1)
+    emit8(0x8B)
+    emit_mem_modrm(dst & 7, base, disp)
+    return 0
+end
+
+# MOVZX r64, byte [base + disp] (8-bit load)
+fn enc_movzx_rm8(dst, base, disp)
+    emit_rex(1, (dst >> 3) & 1, 0, (base >> 3) & 1)
+    emit8(0x0F)
+    emit8(0xB6)
+    emit_mem_modrm(dst & 7, base, disp)
+    return 0
+end
+
+# MOV [base + disp], r64 (64-bit store)
+fn enc_mov_mr(base, disp, src)
+    emit_rex(1, (src >> 3) & 1, 0, (base >> 3) & 1)
+    emit8(0x89)
+    emit_mem_modrm(src & 7, base, disp)
+    return 0
+end
+
+# MOV byte [base + disp], r8 (8-bit store)
+fn enc_mov_mr8(base, disp, src)
+    emit_rex(0, (src >> 3) & 1, 0, (base >> 3) & 1)
+    emit8(0x88)
+    emit_mem_modrm(src & 7, base, disp)
+    return 0
+end
+
+# LEA r64, [base + disp]
+fn enc_lea_rm(dst, base, disp)
+    emit_rex(1, (dst >> 3) & 1, 0, (base >> 3) & 1)
+    emit8(0x8D)
+    emit_mem_modrm(dst & 7, base, disp)
+    return 0
+end
+
+# ALU r64, r64 (op: 0x01=ADD, 0x29=SUB, 0x39=CMP, 0x21=AND, 0x09=OR, 0x31=XOR)
+fn enc_alu_rr(op, dst, src)
+    emit_rex(1, (src >> 3) & 1, 0, (dst >> 3) & 1)
+    emit8(op)
+    emit_modrm(3, src & 7, dst & 7)
+    return 0
+end
+
+# ALU r64, imm32 (ext: 0=ADD, 5=SUB, 7=CMP, 4=AND, 1=OR, 6=XOR)
+fn enc_alu_ri(ext, dst, imm)
+    emit_rex(1, 0, 0, (dst >> 3) & 1)
+    if imm >= -128 and imm <= 127
+        emit8(0x83)
+        emit_modrm(3, ext, dst & 7)
+        emit8(imm & 0xFF)
+    else
+        emit8(0x81)
+        emit_modrm(3, ext, dst & 7)
+        emit32(imm)
+    end
+    return 0
+end
+
+# IMUL r64, r64
+fn enc_imul_rr(dst, src)
+    emit_rex(1, (dst >> 3) & 1, 0, (src >> 3) & 1)
+    emit8(0x0F)
+    emit8(0xAF)
+    emit_modrm(3, dst & 7, src & 7)
+    return 0
+end
+
+# IMUL r64, r64, imm32
+fn enc_imul_ri(dst, imm)
+    emit_rex(1, (dst >> 3) & 1, 0, (dst >> 3) & 1)
+    emit8(0x69)
+    emit_modrm(3, dst & 7, dst & 7)
+    emit32(imm)
+    return 0
+end
+
+# IDIV r64 (divides RDX:RAX by r64 -> RAX=quotient, RDX=remainder)
+fn enc_idiv_r(src)
+    # CQO (sign-extend RAX -> RDX:RAX): 48 99
+    emit8(0x48)
+    emit8(0x99)
+    emit_rex(1, 0, 0, (src >> 3) & 1)
+    emit8(0xF7)
+    emit_modrm(3, 7, src & 7)
+    return 0
+end
+
+# PUSH r64
+fn enc_push_r(regId)
+    if regId >= 8
+        emit_rex(0, 0, 0, 1)
+    end
+    emit8(0x50 + (regId & 7))
+    return 0
+end
+
+# POP r64
+fn enc_pop_r(regId)
+    if regId >= 8
+        emit_rex(0, 0, 0, 1)
+    end
+    emit8(0x58 + (regId & 7))
+    return 0
+end
+
+# SHIFT r64, imm8 (ext: 4=SHL, 5=SHR, 7=SAR)
+fn enc_shift_ri(ext, dst, cnt)
+    emit_rex(1, 0, 0, (dst >> 3) & 1)
+    emit8(0xC1)
+    emit_modrm(3, ext, dst & 7)
+    emit8(cnt & 63)
+    return 0
+end
+
+# BIT TEST/SET/RESET/COMPLEMENT r64, imm8 (ext: 4=BT, 5=BTS, 6=BTR, 7=BTC)
+fn enc_bit_ri(ext, dst, bitIdx)
+    emit_rex(1, 0, 0, (dst >> 3) & 1)
+    emit8(0x0F)
+    emit8(0xBA)
+    emit_modrm(3, ext, dst & 7)
+    emit8(bitIdx & 63)
+    return 0
+end
+
+# BIT TEST/SET/RESET/COMPLEMENT r64, r64 (op2: 0xA3=BT, 0xAB=BTS, 0xB3=BTR, 0xBB=BTC)
+fn enc_bit_rr(op2, dst, idxReg)
+    emit_rex(1, (idxReg >> 3) & 1, 0, (dst >> 3) & 1)
+    emit8(0x0F)
+    emit8(op2)
+    emit_modrm(3, idxReg & 7, dst & 7)
+    return 0
+end
+
+# NOT r64 (flip all 64 bits: ~dst)
+fn enc_not_r(dst)
+    emit_rex(1, 0, 0, (dst >> 3) & 1)
+    emit8(0xF7)
+    emit_modrm(3, 2, dst & 7)
+    return 0
+end
+
+# ==================== BUILT-IN NATIVE RUNTIME (PE64 MODE) ====================
+# Emits:
+#   1. Entry stub at offset 0: sub rsp, 0x28; call user_main; xor ecx, ecx; call [ExitProcess]
+#   2. __bit_print_str(rcx=ptr, rdx=len) using kernel32 GetStdHandle(-11) + WriteFile
+#   3. __bit_print_i64(rax=signed int64) printing decimal + '\n'
+fn emit_pe64_runtime()
+    # --- Entry stub (offset 0) ---
+    # sub rsp, 0x28
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xEC)
+    emit8(0x28)
+    # call OFF_USER_MAIN
+    emit_call_off(OFF_USER_MAIN)
+    # xor ecx, ecx (exit code 0)
+    emit8(0x31)
+    emit8(0xC9)
+    # call [rip + IAT_EXIT_RVA]
+    emit_call_iat(IAT_EXIT_RVA)
+    emit8(0xC3)
+
+    # --- __bit_print_str(rcx=ptr, rdx=len) ---
+    # Preserves all volatile & non-volatile registers used by Bit!
+    OFF_PRINT_STR = codeLen
+    enc_push_r(0)   # rax
+    enc_push_r(1)   # rcx
+    enc_push_r(2)   # rdx
+    enc_push_r(3)   # rbx
+    enc_push_r(6)   # rsi
+    enc_push_r(7)   # rdi
+    enc_push_r(8)   # r8
+    enc_push_r(9)   # r9
+    enc_push_r(10)  # r10
+    enc_push_r(11)  # r11
+    # Save ptr -> rbx (3), len -> rsi (6)
+    enc_mov_rr(3, 1)
+    enc_mov_rr(6, 2)
+    # Allocate aligned stack frame: 10 pushes = 80 bytes (16B aligned after call's 8B -> need +8 + 48 = 56 = 0x38)
+    # Stack layout: [rsp+0x00..0x1F]=shadow, [rsp+0x20]=arg5(0), [rsp+0x28]=lpWritten
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xEC)
+    emit8(0x38)
+    # rcx = -11 (STD_OUTPUT_HANDLE)
+    enc_mov_ri(1, -11)
+    emit_call_iat(IAT_STDH_RVA)
+    # WriteFile(hOut=rax, buf=rbx, len=rsi, &written=[rsp+0x28], overlapped=0)
+    enc_mov_rr(1, 0)       # rcx = hOut
+    enc_mov_rr(2, 3)       # rdx = buf
+    enc_mov_rr(8, 6)       # r8  = len
+    enc_lea_rm(9, 4, 0x28) # r9  = &written
+    # mov qword [rsp+0x20], 0
+    emit8(0x48)
+    emit8(0xC7)
+    emit8(0x44)
+    emit8(0x24)
+    emit8(0x20)
+    emit32(0)
+    emit_call_iat(IAT_WRITE_RVA)
+    # Epilogue
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xC4)
+    emit8(0x38)
+    enc_pop_r(11)
+    enc_pop_r(10)
+    enc_pop_r(9)
+    enc_pop_r(8)
+    enc_pop_r(7)
+    enc_pop_r(6)
+    enc_pop_r(3)
+    enc_pop_r(2)
+    enc_pop_r(1)
+    enc_pop_r(0)
+    emit8(0xC3)
+
+    # --- __bit_print_i64(rax=signed int64) ---
+    # Preserves all registers; converts rax to ASCII decimal + '\n' on stack and calls __bit_print_str
+    OFF_PRINT_I64 = codeLen
+    enc_push_r(0)
+    enc_push_r(1)
+    enc_push_r(2)
+    enc_push_r(3)
+    enc_push_r(6)
+    enc_push_r(7)
+    enc_push_r(8)
+    enc_push_r(9)
+    # Sub rsp, 0x48 (buffer at [rsp+0x00..0x3F], aligned)
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xEC)
+    emit8(0x48)
+    # rdi = rsp + 0x3F (write backwards from end of buffer)
+    enc_lea_rm(7, 4, 0x3F)
+    # [rdi] = 10 ('\n')
+    enc_mov_ri(3, 10)
+    enc_mov_mr8(7, 0, 3)
+    # r8 = 0 (isNegative flag)
+    enc_mov_ri(8, 0)
+    # cmp rax, 0; jge positive
+    enc_alu_ri(7, 0, 0)
+    # jge +10 bytes (mov r8,1 = 7B; neg rax = 3B -> total 10 bytes!)
+    emit8(0x7D)
+    emit8(10)
+    # mov r8, 1 (7 bytes: 49 C7 C0 01 00 00 00)
+    enc_mov_ri(8, 1)
+    # neg rax (3 bytes: 48 F7 D8)
+    emit8(0x48)
+    emit8(0xF7)
+    emit8(0xD8)
+    # r9 = 10 (divisor)
+    enc_mov_ri(9, 10)
+    # digit loop:
+    loopOff = codeLen
+    # xor rdx, rdx
+    enc_alu_rr(0x31, 2, 2)
+    # div r9 (49 F7 F1 -> rax=q, rdx=rem)
+    emit8(0x49)
+    emit8(0xF7)
+    emit8(0xF1)
+    # add rdx, 48
+    enc_alu_ri(0, 2, 48)
+    # sub rdi, 1
+    enc_alu_ri(5, 7, 1)
+    # mov [rdi], dl
+    enc_mov_mr8(7, 0, 2)
+    # cmp rax, 0; jne loopOff
+    enc_alu_ri(7, 0, 0)
+    emit_jcc_off(0x85, loopOff)
+    # if r8 != 0 -> prepend '-'
+    enc_alu_ri(7, 8, 0)
+    # je +14 bytes (sub rdi,1 = 4B; mov rbx,45 = 7B; mov [rdi],bl = 3B -> 14 bytes)
+    emit8(0x74)
+    emit8(14)
+    enc_alu_ri(5, 7, 1)
+    enc_mov_ri(3, 45)
+    enc_mov_mr8(7, 0, 3)
+    # rcx = rdi (start ptr)
+    enc_mov_rr(1, 7)
+    # rdx = (rsp + 0x40) - rdi (length including '\n')
+    enc_lea_rm(2, 4, 0x40)
+    enc_alu_rr(0x29, 2, 7)
+    # call __bit_print_str
+    emit_call_off(OFF_PRINT_STR)
+    # Epilogue
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xC4)
+    emit8(0x48)
+    enc_pop_r(9)
+    enc_pop_r(8)
+    enc_pop_r(7)
+    enc_pop_r(6)
+    enc_pop_r(3)
+    enc_pop_r(2)
+    enc_pop_r(1)
+    enc_pop_r(0)
+    emit8(0xC3)
+
+    # --- __bit_valloc(rcx=size) -> rax=ptr ---
+    OFF_VALLOC = codeLen
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xEC)
+    emit8(0x28)
+    enc_mov_rr(2, 1)       # rdx = size
+    enc_alu_rr(0x31, 1, 1) # rcx = 0
+    enc_mov_ri(8, 0x3000)  # r8 = MEM_COMMIT | MEM_RESERVE
+    enc_mov_ri(9, 0x04)    # r9 = PAGE_READWRITE
+    emit_call_iat(IAT_VALLOC_RVA)
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xC4)
+    emit8(0x28)
+    emit8(0xC3)
+
+    # --- __bit_read_file(rcx=path, rdx=buf, r8=maxLen) -> rax=bytesRead or -1 ---
+    OFF_READ_FILE = codeLen
+    enc_push_r(3)  # rbx
+    enc_push_r(6)  # rsi
+    enc_push_r(7)  # rdi
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xEC)
+    emit8(0x40)
+    enc_mov_rr(3, 2)       # rbx = buf
+    enc_mov_rr(6, 8)       # rsi = maxLen
+    # CreateFileA(path=rcx, GENERIC_READ=0x80000000, SHARE_READ=1, 0, OPEN_EXISTING=3, 0x80, 0)
+    enc_mov_ri(2, 0x80000000)
+    enc_mov_ri(8, 1)
+    enc_alu_rr(0x31, 9, 9)
+    enc_mov_ri(0, 3)
+    enc_mov_mr(4, 0x20, 0)
+    enc_mov_ri(0, 0x80)
+    enc_mov_mr(4, 0x28, 0)
+    enc_alu_rr(0x31, 0, 0)
+    enc_mov_mr(4, 0x30, 0)
+    emit_call_iat(IAT_CREATE_RVA)
+    # cmp rax, -1 -> if equal, jump to epilogue returning -1
+    enc_alu_ri(7, 0, -1)
+    rfFailJmp = codeLen
+    emit_jcc_off(0x84, 0) # patched below via pass 2 target? No, compute exact target!
+    enc_mov_rr(7, 0)       # rdi = handle
+    enc_alu_rr(0x31, 0, 0)
+    enc_mov_mr(4, 0x38, 0) # nRead = 0
+    # ReadFile(rdi, rbx, rsi, &nRead, 0)
+    enc_mov_rr(1, 7)
+    enc_mov_rr(2, 3)
+    enc_mov_rr(8, 6)
+    enc_lea_rm(9, 4, 0x38)
+    enc_alu_rr(0x31, 0, 0)
+    enc_mov_mr(4, 0x20, 0)
+    emit_call_iat(IAT_READ_RVA)
+    # CloseHandle(rdi)
+    enc_mov_rr(1, 7)
+    emit_call_iat(IAT_CLOSE_RVA)
+    enc_mov_rm(0, 4, 0x38) # rax = nRead
+    rfDoneOff = codeLen
+    if passNum == 2
+        # Patch rfFailJmp rel32 -> rfDoneOff
+        patchDisp = rfDoneOff - (rfFailJmp + 6)
+        ram32[CODE_BUF + rfFailJmp + 2] = patchDisp & 0xFFFFFFFF
+    end
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xC4)
+    emit8(0x40)
+    enc_pop_r(7)
+    enc_pop_r(6)
+    enc_pop_r(3)
+    emit8(0xC3)
+
+    # --- __bit_write_file(rcx=path, rdx=buf, r8=len) -> rax=bytesWritten or -1 ---
+    OFF_WRITE_FILE = codeLen
+    enc_push_r(3)
+    enc_push_r(6)
+    enc_push_r(7)
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xEC)
+    emit8(0x40)
+    enc_mov_rr(3, 2)       # rbx = buf
+    enc_mov_rr(6, 8)       # rsi = len
+    # CreateFileA(path=rcx, GENERIC_WRITE=0x40000000, 0, 0, CREATE_ALWAYS=2, 0x80, 0)
+    enc_mov_ri(2, 0x40000000)
+    enc_alu_rr(0x31, 8, 8)
+    enc_alu_rr(0x31, 9, 9)
+    enc_mov_ri(0, 2)
+    enc_mov_mr(4, 0x20, 0)
+    enc_mov_ri(0, 0x80)
+    enc_mov_mr(4, 0x28, 0)
+    enc_alu_rr(0x31, 0, 0)
+    enc_mov_mr(4, 0x30, 0)
+    emit_call_iat(IAT_CREATE_RVA)
+    enc_alu_ri(7, 0, -1)
+    wfFailJmp = codeLen
+    emit_jcc_off(0x84, 0)
+    enc_mov_rr(7, 0)       # rdi = handle
+    enc_alu_rr(0x31, 0, 0)
+    enc_mov_mr(4, 0x38, 0) # nWritten = 0
+    # WriteFile(rdi, rbx, rsi, &nWritten, 0)
+    enc_mov_rr(1, 7)
+    enc_mov_rr(2, 3)
+    enc_mov_rr(8, 6)
+    enc_lea_rm(9, 4, 0x38)
+    enc_alu_rr(0x31, 0, 0)
+    enc_mov_mr(4, 0x20, 0)
+    emit_call_iat(IAT_WRITE_RVA)
+    # CloseHandle(rdi)
+    enc_mov_rr(1, 7)
+    emit_call_iat(IAT_CLOSE_RVA)
+    enc_mov_rm(0, 4, 0x38) # rax = nWritten
+    wfDoneOff = codeLen
+    if passNum == 2
+        patchDisp = wfDoneOff - (wfFailJmp + 6)
+        ram32[CODE_BUF + wfFailJmp + 2] = patchDisp & 0xFFFFFFFF
+    end
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xC4)
+    emit8(0x40)
+    enc_pop_r(7)
+    enc_pop_r(6)
+    enc_pop_r(3)
+    emit8(0xC3)
+
+    # --- __bit_get_arg(rcx=argIdx, rdx=dstBuf) -> rax=len (max 1020) ---
+    OFF_GET_ARG = codeLen
+    enc_push_r(3)  # rbx = argIdx
+    enc_push_r(6)  # rsi = cmdPtr
+    enc_push_r(7)  # rdi = dstBuf
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xEC)
+    emit8(0x20)
+    enc_mov_rr(3, 1) # rbx = target arg index
+    enc_mov_rr(7, 2) # rdi = dstBuf
+    emit_call_iat(IAT_CMD_RVA)
+    enc_mov_rr(6, 0) # rsi = GetCommandLineA()
+    enc_alu_rr(0x31, 8, 8) # r8 = current arg index = 0
+    gaLoop = codeLen
+    # Skip spaces/tabs
+    gaSkipSp = codeLen
+    enc_movzx_rm8(0, 6, 0)
+    enc_alu_ri(7, 0, 32)
+    gaSp1 = codeLen
+    emit_jcc_off(0x84, 0) # je gaIncSp
+    enc_alu_ri(7, 0, 9)
+    gaSp2 = codeLen
+    emit_jcc_off(0x85, 0) # jne gaCheckEnd
+    gaIncSp = codeLen
+    enc_alu_ri(0, 6, 1)
+    emit_jmp_off(gaSkipSp)
+    gaCheckEnd = codeLen
+    enc_alu_ri(7, 0, 0)
+    gaEndJmp = codeLen
+    emit_jcc_off(0x84, 0) # je gaNotFound
+    # r9 = quote char (34 if quoted, else 0)
+    enc_alu_rr(0x31, 9, 9)
+    enc_alu_ri(7, 0, 34)
+    gaNotQ = codeLen
+    emit_jcc_off(0x85, 0)
+    enc_mov_ri(9, 34)
+    enc_alu_ri(0, 6, 1)
+    gaAfterQ = codeLen
+    # r10 = copied len = 0
+    enc_alu_rr(0x31, 10, 10)
+    gaCopyLp = codeLen
+    enc_movzx_rm8(0, 6, 0)
+    enc_alu_ri(7, 0, 0)
+    gaTokDone1 = codeLen
+    emit_jcc_off(0x84, 0)
+    # If quoted (r9 == 34), stop on '"'
+    enc_alu_ri(7, 9, 34)
+    gaUnqChk = codeLen
+    emit_jcc_off(0x85, 0)
+    enc_alu_ri(7, 0, 34)
+    gaTokDoneQ = codeLen
+    emit_jcc_off(0x84, 0)
+    gaDoCopyJmp = codeLen
+    emit_jmp_off(0)
+    gaUnq = codeLen
+    enc_alu_ri(7, 0, 32)
+    gaTokDone2 = codeLen
+    emit_jcc_off(0x84, 0)
+    enc_alu_ri(7, 0, 9)
+    gaTokDone3 = codeLen
+    emit_jcc_off(0x84, 0)
+    gaDoCopy = codeLen
+    # If r8 == rbx and r10 < 1020 -> store byte at [rdi + r10]
+    enc_alu_rr(0x39, 8, 3)
+    gaSkipStore1 = codeLen
+    emit_jcc_off(0x85, 0)
+    enc_alu_ri(7, 10, 1020)
+    gaSkipStore2 = codeLen
+    emit_jcc_off(0x8D, 0) # jge
+    # mov [rdi], al; inc rdi; inc r10
+    enc_mov_mr8(7, 0, 0)
+    enc_alu_ri(0, 7, 1)
+    enc_alu_ri(0, 10, 1)
+    gaNextCh = codeLen
+    enc_alu_ri(0, 6, 1)
+    emit_jmp_off(gaCopyLp)
+    gaTokDoneQOff = codeLen
+    enc_alu_ri(0, 6, 1) # skip closing quote
+    gaTokDoneOff = codeLen
+    # If r8 == rbx -> null terminate [rdi], return r10
+    enc_alu_rr(0x39, 8, 3)
+    gaNotMatch = codeLen
+    emit_jcc_off(0x85, 0)
+    enc_alu_rr(0x31, 0, 0)
+    enc_mov_mr8(7, 0, 0)
+    enc_mov_rr(0, 10)
+    gaRetJmp = codeLen
+    emit_jmp_off(0)
+    gaNotMatchOff = codeLen
+    enc_alu_ri(0, 8, 1)
+    emit_jmp_off(gaLoop)
+    gaNotFoundOff = codeLen
+    enc_alu_rr(0x31, 0, 0)
+    enc_mov_mr8(7, 0, 0)
+    gaRetOff = codeLen
+    if passNum == 2
+        ram32[CODE_BUF + gaSp1 + 2] = (gaIncSp - (gaSp1 + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaSp2 + 2] = (gaCheckEnd - (gaSp2 + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaEndJmp + 2] = (gaNotFoundOff - (gaEndJmp + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaNotQ + 2] = (gaAfterQ - (gaNotQ + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaTokDone1 + 2] = (gaTokDoneOff - (gaTokDone1 + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaUnqChk + 2] = (gaUnq - (gaUnqChk + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaTokDoneQ + 2] = (gaTokDoneQOff - (gaTokDoneQ + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaDoCopyJmp + 1] = (gaDoCopy - (gaDoCopyJmp + 5)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaTokDone2 + 2] = (gaTokDoneOff - (gaTokDone2 + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaTokDone3 + 2] = (gaTokDoneOff - (gaTokDone3 + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaSkipStore1 + 2] = (gaNextCh - (gaSkipStore1 + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaSkipStore2 + 2] = (gaNextCh - (gaSkipStore2 + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaNotMatch + 2] = (gaNotMatchOff - (gaNotMatch + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + gaRetJmp + 1] = (gaRetOff - (gaRetJmp + 5)) & 0xFFFFFFFF
+    end
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xC4)
+    emit8(0x20)
+    enc_pop_r(7)
+    enc_pop_r(6)
+    enc_pop_r(3)
+    emit8(0xC3)
+
+    # --- __bit_print_cstr(rcx=ptr) -> prints null-terminated C-string + '\n' ---
+    OFF_PRINT_CSTR = codeLen
+    enc_push_r(0)
+    enc_push_r(1)
+    enc_push_r(2)
+    enc_push_r(6)
+    enc_mov_rr(6, 1) # rsi = ptr
+    pcLp = codeLen
+    enc_movzx_rm8(0, 6, 0)
+    enc_alu_ri(7, 0, 0)
+    pcDoneJmp = codeLen
+    emit_jcc_off(0x84, 0)
+    enc_alu_ri(0, 6, 1)
+    emit_jmp_off(pcLp)
+    pcDoneOff = codeLen
+    if passNum == 2
+        ram32[CODE_BUF + pcDoneJmp + 2] = (pcDoneOff - (pcDoneJmp + 6)) & 0xFFFFFFFF
+    end
+    enc_mov_rr(2, 6)
+    enc_alu_rr(0x29, 2, 1) # rdx = rsi - rcx (len)
+    emit_call_off(OFF_PRINT_STR)
+    # Print '\n'
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xEC)
+    emit8(0x10)
+    enc_mov_ri(0, 10)
+    enc_mov_mr8(4, 0, 0)
+    enc_mov_rr(1, 4)
+    enc_mov_ri(2, 1)
+    emit_call_off(OFF_PRINT_STR)
+    emit8(0x48)
+    emit8(0x83)
+    emit8(0xC4)
+    emit8(0x10)
+    enc_pop_r(6)
+    enc_pop_r(2)
+    enc_pop_r(1)
+    enc_pop_r(0)
+    emit8(0xC3)
+
+    # --- __bit_str_concat(rcx=left, rdx=right) -> rax=newPtr ---
+    OFF_STR_CONCAT = codeLen
+    enc_push_r(3)  # rbx
+    enc_push_r(6)  # rsi
+    enc_push_r(7)  # rdi
+    enc_push_r(12) # r12
+    enc_push_r(13) # r13
+    enc_mov_rr(12, 1) # r12 = left
+    enc_mov_rr(13, 2) # r13 = right
+    # len1 -> rbx
+    enc_mov_rr(6, 12)
+    scL1 = codeLen
+    enc_movzx_rm8(0, 6, 0)
+    enc_alu_ri(7, 0, 0)
+    scL1End = codeLen
+    emit_jcc_off(0x84, 0)
+    enc_alu_ri(0, 6, 1)
+    emit_jmp_off(scL1)
+    scL1Off = codeLen
+    enc_mov_rr(3, 6)
+    enc_alu_rr(0x29, 3, 12)
+    # len2 -> rdi
+    enc_mov_rr(6, 13)
+    scL2 = codeLen
+    enc_movzx_rm8(0, 6, 0)
+    enc_alu_ri(7, 0, 0)
+    scL2End = codeLen
+    emit_jcc_off(0x84, 0)
+    enc_alu_ri(0, 6, 1)
+    emit_jmp_off(scL2)
+    scL2Off = codeLen
+    enc_mov_rr(7, 6)
+    enc_alu_rr(0x29, 7, 13)
+    # rcx = len1 + len2 + 1 -> VirtualAlloc
+    enc_mov_rr(1, 3)
+    enc_alu_rr(0x01, 1, 7)
+    enc_alu_ri(0, 1, 1)
+    emit_call_off(OFF_VALLOC)
+    enc_mov_rr(3, 0) # rbx = outPtr
+    enc_mov_rr(7, 0) # rdi = dst cursor
+    # Copy left
+    enc_mov_rr(6, 12)
+    scC1 = codeLen
+    enc_movzx_rm8(0, 6, 0)
+    enc_alu_ri(7, 0, 0)
+    scC1End = codeLen
+    emit_jcc_off(0x84, 0)
+    enc_mov_mr8(7, 0, 0)
+    enc_alu_ri(0, 6, 1)
+    enc_alu_ri(0, 7, 1)
+    emit_jmp_off(scC1)
+    scC1Off = codeLen
+    # Copy right
+    enc_mov_rr(6, 13)
+    scC2 = codeLen
+    enc_movzx_rm8(0, 6, 0)
+    enc_mov_mr8(7, 0, 0)
+    enc_alu_ri(7, 0, 0)
+    scC2End = codeLen
+    emit_jcc_off(0x84, 0)
+    enc_alu_ri(0, 6, 1)
+    enc_alu_ri(0, 7, 1)
+    emit_jmp_off(scC2)
+    scC2Off = codeLen
+    if passNum == 2
+        ram32[CODE_BUF + scL1End + 2] = (scL1Off - (scL1End + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + scL2End + 2] = (scL2Off - (scL2End + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + scC1End + 2] = (scC1Off - (scC1End + 6)) & 0xFFFFFFFF
+        ram32[CODE_BUF + scC2End + 2] = (scC2Off - (scC2End + 6)) & 0xFFFFFFFF
+    end
+    enc_mov_rr(0, 3) # rax = outPtr
+    enc_pop_r(13)
+    enc_pop_r(12)
+    enc_pop_r(7)
+    enc_pop_r(6)
+    enc_pop_r(3)
+    emit8(0xC3)
+
+    OFF_USER_MAIN = codeLen
+    return 0
+end
+
+# ==================== STRING & TOKEN UTILITIES ====================
+fn to_lower(c)
+    if c >= 65 and c <= 90
+        return c + 32
+    end
+    return c
+end
+
+fn tok_addr(idx)
+    return TOK_BUF + idx * 64
+end
+
+# Case-insensitive comparison of token[idx] against ASCII literal in RAM or up to 8 chars
+fn tok_eq_cstr(idx, litAddr)
+    a = tok_addr(idx)
+    b = litAddr
+    while 1 == 1
+        ca = to_lower(ram8[a])
+        cb = to_lower(ram8[b])
+        if ca != cb
+            return 0
+        end
+        if ca == 0
+            return 1
+        end
+        a += 1
+        b += 1
+    end
+    return 0
+end
+
+fn str_eq_ram(a, b)
+    i = 0
+    while i < 40
+        ca = ram8[a + i]
+        cb = ram8[b + i]
+        if ca != cb
+            return 0
+        end
+        if ca == 0
+            return 1
+        end
+        i += 1
+    end
+    return 1
+end
+
+fn tok_eq2(idx, c0, c1)
+    a = tok_addr(idx)
+    if to_lower(ram8[a]) == c0 and to_lower(ram8[a+1]) == c1 and ram8[a+2] == 0
+        return 1
+    end
+    return 0
+end
+
+fn tok_eq3(idx, c0, c1, c2)
+    a = tok_addr(idx)
+    if to_lower(ram8[a]) == c0 and to_lower(ram8[a+1]) == c1 and to_lower(ram8[a+2]) == c2 and ram8[a+3] == 0
+        return 1
+    end
+    return 0
+end
+
+fn tok_eq4(idx, c0, c1, c2, c3)
+    a = tok_addr(idx)
+    if to_lower(ram8[a]) == c0 and to_lower(ram8[a+1]) == c1 and to_lower(ram8[a+2]) == c2 and to_lower(ram8[a+3]) == c3 and ram8[a+4] == 0
+        return 1
+    end
+    return 0
+end
+
+fn tok_eq5(idx, c0, c1, c2, c3, c4)
+    a = tok_addr(idx)
+    if to_lower(ram8[a]) == c0 and to_lower(ram8[a+1]) == c1 and to_lower(ram8[a+2]) == c2 and to_lower(ram8[a+3]) == c3 and to_lower(ram8[a+4]) == c4 and ram8[a+5] == 0
+        return 1
+    end
+    return 0
+end
+
+fn tok_eq6(idx, c0, c1, c2, c3, c4, c5)
+    a = tok_addr(idx)
+    if to_lower(ram8[a]) == c0 and to_lower(ram8[a+1]) == c1 and to_lower(ram8[a+2]) == c2 and to_lower(ram8[a+3]) == c3 and to_lower(ram8[a+4]) == c4 and to_lower(ram8[a+5]) == c5 and ram8[a+6] == 0
+        return 1
+    end
+    return 0
+end
+
+fn tok_eq7(idx, c0, c1, c2, c3, c4, c5, c6)
+    a = tok_addr(idx)
+    if to_lower(ram8[a]) == c0 and to_lower(ram8[a+1]) == c1 and to_lower(ram8[a+2]) == c2 and to_lower(ram8[a+3]) == c3 and to_lower(ram8[a+4]) == c4 and to_lower(ram8[a+5]) == c5 and to_lower(ram8[a+6]) == c6 and ram8[a+7] == 0
+        return 1
+    end
+    return 0
+end
+
+# Parse register name -> 0..15, or -1 if not a register
+# reg1=rax(0), reg2=rbx(3), reg3=rcx(1), reg4=rdx(2),
+# reg5=rsi(6), reg6=rdi(7), reg7=r8(8), reg8=r9(9),
+# reg9=r10(10), reg10=r11(11), reg11=r12(12), reg12=r13(13),
+# reg13=r14(14), reg14=r15(15), sp=rsp(4), bp=rbp(5)
+fn parse_reg_at(addr)
+    c0 = to_lower(ram8[addr])
+    c1 = to_lower(ram8[addr + 1])
+    c2 = to_lower(ram8[addr + 2])
+    c3 = to_lower(ram8[addr + 3])
+    c4 = to_lower(ram8[addr + 4])
+    c5 = to_lower(ram8[addr + 5])
+    # sp / rsp -> 4
+    if c0 == 115 and c1 == 112 and c2 == 0
+        return 4
+    end
+    # bp / rbp -> 5
+    if c0 == 98 and c1 == 112 and c2 == 0
+        return 5
+    end
+    # reg1..reg14
+    if c0 == 114 and c1 == 101 and c2 == 103
+        if c3 >= 49 and c3 <= 57 and c4 == 0
+            n = c3 - 48
+            if n == 1 then return 0
+            if n == 2 then return 3
+            if n == 3 then return 1
+            if n == 4 then return 2
+            if n == 5 then return 6
+            if n == 6 then return 7
+            if n == 7 then return 8
+            if n == 8 then return 9
+            if n == 9 then return 10
+        end
+        if c3 == 49 and c4 >= 48 and c4 <= 52 and c5 == 0
+            n = 10 + (c4 - 48)
+            if n == 10 then return 11
+            if n == 11 then return 12
+            if n == 12 then return 13
+            if n == 13 then return 14
+            if n == 14 then return 15
+        end
+    end
+    return -1
+end
+
+fn parse_reg(tokIdx)
+    return parse_reg_at(tok_addr(tokIdx))
+end
+
+# Parse signed decimal or 0x hex integer at addr. Sets ram64[0x004F00]=1 if valid, 0 if not.
+fn parse_int_at(addr)
+    p = addr
+    neg = 0
+    if ram8[p] == 45
+        neg = 1
+        p += 1
+    elif ram8[p] == 43
+        p += 1
+    end
+    if ram8[p] == 0
+        ram64[0x004F00] = 0
+        return 0
+    end
+    val = 0
+    if ram8[p] == 48 and (ram8[p+1] == 120 or ram8[p+1] == 88)
+        p += 2
+        if ram8[p] == 0
+            ram64[0x004F00] = 0
+            return 0
+        end
+        while ram8[p] != 0
+            ch = ram8[p]
+            d = -1
+            if ch >= 48 and ch <= 57
+                d = ch - 48
+            elif ch >= 65 and ch <= 70
+                d = 10 + (ch - 65)
+            elif ch >= 97 and ch <= 102
+                d = 10 + (ch - 97)
+            else
+                ram64[0x004F00] = 0
+                return 0
+            end
+            val = val * 16 + d
+            p += 1
+        end
+    else
+        while ram8[p] != 0
+            ch = ram8[p]
+            if ch < 48 or ch > 57
+                ram64[0x004F00] = 0
+                return 0
+            end
+            val = val * 10 + (ch - 48)
+            p += 1
+        end
+    end
+    ram64[0x004F00] = 1
+    if neg == 1
+        return 0 - val
+    end
+    return val
+end
+
+fn parse_int_tok(tokIdx)
+    return parse_int_at(tok_addr(tokIdx))
+end
+
+# ==================== LABEL TABLE (WITH BOUNDS & DUPLICATE CHECKS) ====================
+fn define_label(nameAddr, off)
+    if lblCount >= 8192
+        print "[Bit Security Error] Label table limit (8192) exceeded!"
+        errCount += 1
+        return 0
+    end
+    # Strip trailing ':' into temp scratch 0x004F30 to check duplicates
+    i = 0
+    while ram8[nameAddr + i] != 0 and ram8[nameAddr + i] != 58 and i < 39
+        ram8[0x004F30 + i] = ram8[nameAddr + i]
+        i += 1
+    end
+    ram8[0x004F30 + i] = 0
+    if lookup_label(0x004F30) >= 0
+        print "[Bit Error] Line", lineNum, ": Duplicate label definition"
+        errCount += 1
+        return 0
+    end
+    dst = LBL_TABLE + lblCount * 48
+    k = 0
+    while k <= i
+        ram8[dst + k] = ram8[0x004F30 + k]
+        k += 1
+    end
+    ram64[dst + 40] = off
+    lblCount += 1
+    return 0
+end
+
+fn lookup_label(nameAddr)
+    i = 0
+    while i < lblCount
+        entry = LBL_TABLE + i * 48
+        if str_eq_ram(entry, nameAddr) == 1
+            return ram64[entry + 40]
+        end
+        i += 1
+    end
+    return -1
+end
+
+# ==================== MEMORY OPERAND PARSER ====================
+# Parses `[reg1]`, `[reg1 + 8]`, `[bp - 16]` starting at token idx (which must be `[`)
+# Stores base register in ram64[0x004F10], disp in ram64[0x004F18], next token idx in ram64[0x004F20]
+# Returns 1 on success, 0 on failure
+fn parse_mem_operand(startIdx)
+    if startIdx >= tokCount
+        return 0
+    end
+    if ram8[tok_addr(startIdx)] != 91
+        return 0
+    end
+    # Token after '[' is base register
+    base = parse_reg(startIdx + 1)
+    if base < 0
+        return 0
+    end
+    disp = 0
+    cur = startIdx + 2
+    if cur < tokCount and (ram8[tok_addr(cur)] == 43 or ram8[tok_addr(cur)] == 45)
+        sign = 1
+        if ram8[tok_addr(cur)] == 45
+            sign = -1
+        end
+        v = parse_int_tok(cur + 1)
+        if ram64[0x004F00] == 0
+            return 0
+        end
+        disp = sign * v
+        cur += 2
+    end
+    if cur >= tokCount or ram8[tok_addr(cur)] != 93
+        return 0
+    end
+    ram64[0x004F10] = base
+    ram64[0x004F18] = disp
+    ram64[0x004F20] = cur + 1
+    return 1
+end
+
+# ==================== LINE TOKENIZER ====================
+# Splits one source line [start..endPos) into TOK_BUF[0..tokCount-1]
+# Splits `[`, `]`, `+`, `-` (when standalone or inside brackets), `:` (at end of label)
+# Captures quoted string "..." into STR_TMP and sets hasStrLit = 1
+fn tokenize_line(startPos, endPos)
+    tokCount = 0
+    hasStrLit = 0
+    strLitLen = 0
+    p = startPos
+    while p < endPos and tokCount < 31
+        ch = ram8[p]
+        # Skip spaces / tabs / CR
+        if ch == 32 or ch == 9 or ch == 13 or ch == 44
+            p += 1
+        # Comment: '#' or '//'
+        elif ch == 35 or (ch == 47 and p + 1 < endPos and ram8[p+1] == 47)
+            p = endPos
+        # Quoted string "..."
+        elif ch == 34
+            p += 1
+            hasStrLit = 1
+            strLitLen = 0
+            while p < endPos and ram8[p] != 34
+                if ram8[p] == 92 and p + 1 < endPos
+                    p += 1
+                    if strLitLen < 1020
+                        if ram8[p] == 110
+                            ram8[STR_TMP + strLitLen] = 10
+                        elif ram8[p] == 116
+                            ram8[STR_TMP + strLitLen] = 9
+                        else
+                            ram8[STR_TMP + strLitLen] = ram8[p]
+                        end
+                        strLitLen += 1
+                    end
+                else
+                    if strLitLen < 1020
+                        ram8[STR_TMP + strLitLen] = ram8[p]
+                        strLitLen += 1
+                    end
+                end
+                p += 1
+            end
+            if p < endPos and ram8[p] == 34
+                p += 1
+            end
+            ram8[STR_TMP + strLitLen] = 0
+            # Emit placeholder token `"STR"`
+            dst = tok_addr(tokCount)
+            ram8[dst] = 34
+            ram8[dst + 1] = 0
+            tokCount += 1
+        # Single-char punctuation: '[', ']', '+'
+        elif ch == 91 or ch == 93 or ch == 43
+            dst = tok_addr(tokCount)
+            ram8[dst] = ch
+            ram8[dst + 1] = 0
+            tokCount += 1
+            p += 1
+        # '-' : negative number if followed by digit and previous token wasn't register/']', else standalone '-'
+        elif ch == 45
+            isNegNum = 0
+            if p + 1 < endPos and ram8[p+1] >= 48 and ram8[p+1] <= 57
+                # Check if previous token is a register or ']' (meaning subtraction in [bp - 8])
+                if tokCount > 0 and (parse_reg(tokCount - 1) >= 0 or ram8[tok_addr(tokCount - 1)] == 93)
+                    isNegNum = 0
+                else
+                    isNegNum = 1
+                end
+            end
+            if isNegNum == 1
+                dst = tok_addr(tokCount)
+                k = 0
+                ram8[dst] = 45
+                k = 1
+                p += 1
+                while p < endPos and ram8[p] >= 48 and ram8[p] <= 57 and k < 60
+                    ram8[dst + k] = ram8[p]
+                    k += 1
+                    p += 1
+                end
+                ram8[dst + k] = 0
+                tokCount += 1
+            else
+                dst = tok_addr(tokCount)
+                ram8[dst] = 45
+                ram8[dst + 1] = 0
+                tokCount += 1
+                p += 1
+            end
+        else
+            dst = tok_addr(tokCount)
+            k = 0
+            done = 0
+            while p < endPos and k < 60 and done == 0
+                c = ram8[p]
+                if c == 32 or c == 9 or c == 13 or c == 44 or c == 35 or c == 91 or c == 93 or c == 43 or c == 34
+                    done = 1
+                elif c == 45 and k > 0
+                    done = 1
+                elif c == 47 and p + 1 < endPos and ram8[p+1] == 47
+                    done = 1
+                else
+                    ram8[dst + k] = c
+                    k += 1
+                    p += 1
+                end
+            end
+            ram8[dst + k] = 0
+            tokCount += 1
+        end
+    end
+    return 0
+end
+
+# ==================== BIT ROMAN URDU INSTRUCTION ASSEMBLER ====================
+fn assemble_line()
+    if tokCount == 0
+        return 0
+    end
+
+    # 1. Label: `nishan <name>:` or `<name>:`
+    if tok_eq6(0, 110, 105, 115, 104, 97, 110) == 1 and tokCount >= 2
+        if passNum == 1
+            define_label(tok_addr(1), codeLen)
+        end
+        return 0
+    end
+    # Standalone `<name>:`
+    t0 = tok_addr(0)
+    t0Len = 0
+    while ram8[t0 + t0Len] != 0
+        t0Len += 1
+    end
+    if t0Len >= 2 and ram8[t0 + t0Len - 1] == 58 and tokCount == 1
+        if passNum == 1
+            define_label(t0, codeLen)
+        end
+        return 0
+    end
+
+    # 2. `wapas jao` -> RET (0xC3)
+    if tok_eq5(0, 119, 97, 112, 97, 115) == 1
+        emit8(0xC3)
+        return 0
+    end
+
+    # 3. `kuch nahi karo` / `ruko` -> NOP (0x90)
+    if tok_eq4(0, 107, 117, 99, 104) == 1 or tok_eq4(0, 114, 117, 107, 111) == 1
+        emit8(0x90)
+        return 0
+    end
+
+    # 4. `byte <val>` -> raw machine byte
+    if tok_eq4(0, 98, 121, 116, 101) == 1 and tokCount >= 2
+        bv = parse_int_tok(1)
+        emit8(bv & 0xFF)
+        return 0
+    end
+
+    # 4b. Native OS Primitives (PE64 mode):
+    #     `ram_lo <reg>`                          -> VirtualAlloc(size=<reg>), ptr -> <reg>
+    #     `arg_lo <idxReg>, <bufReg>`             -> CLI arg #idx into [buf], len -> reg1
+    #     `file_parho <pathReg>, <bufReg>, <max>` -> Read file into [buf], bytes/-1 -> reg1
+    #     `file_likho <pathReg>, <bufReg>, <len>` -> Write [buf] to file, bytes/-1 -> reg1
+    #     `khatam <reg/imm>`                      -> ExitProcess(code)
+    if tok_eq6(0, 114, 97, 109, 95, 108, 111) == 1 and tokCount >= 2
+        r = parse_reg(1)
+        if r >= 0 and binMode == 0
+            enc_mov_rr(1, r)
+            emit_call_off(OFF_VALLOC)
+            if r != 0
+                enc_mov_rr(r, 0)
+            end
+            return 0
+        end
+    end
+    if tok_eq6(0, 97, 114, 103, 95, 108, 111) == 1 and tokCount >= 3
+        rIdx = parse_reg(1)
+        rBuf = parse_reg(2)
+        if rIdx >= 0 and rBuf >= 0 and binMode == 0
+            enc_push_r(rBuf)
+            enc_mov_rr(1, rIdx)
+            enc_pop_r(2)
+            emit_call_off(OFF_GET_ARG)
+            return 0
+        end
+    end
+    if tok_eq6(0, 107, 104, 97, 116, 97, 109) == 1 and tokCount >= 2
+        if binMode == 0
+            r = parse_reg(1)
+            if r >= 0
+                enc_mov_rr(1, r)
+            else
+                imm = parse_int_tok(1)
+                enc_mov_ri(1, imm)
+            end
+            emit_call_iat(IAT_EXIT_RVA)
+            return 0
+        end
+    end
+    # file_parho (10 chars) / file_likho (10 chars)
+    t0f = tok_addr(0)
+    if to_lower(ram8[t0f]) == 102 and to_lower(ram8[t0f+1]) == 105 and to_lower(ram8[t0f+2]) == 108 and to_lower(ram8[t0f+3]) == 101 and ram8[t0f+4] == 95 and tokCount >= 4 and binMode == 0
+        rP = parse_reg(1)
+        rB = parse_reg(2)
+        rL = parse_reg(3)
+        if rP >= 0 and rB >= 0 and rL >= 0
+            # Push all 3 first so register aliasing (e.g. rP==rdx or rB==rcx) can NEVER clobber args!
+            enc_push_r(rP)
+            enc_push_r(rB)
+            enc_push_r(rL)
+            enc_pop_r(8) # r8  = len/max
+            enc_pop_r(2) # rdx = buf
+            enc_pop_r(1) # rcx = path
+            if to_lower(ram8[t0f+5]) == 112
+                emit_call_off(OFF_READ_FILE)
+            else
+                emit_call_off(OFF_WRITE_FILE)
+            end
+            return 0
+        end
+    end
+
+    # 5. `jao <label>` -> JMP rel32
+    if tok_eq3(0, 106, 97, 111) == 1 and tokCount >= 2
+        target = 0
+        if passNum == 2
+            target = lookup_label(tok_addr(1))
+            if target < 0
+                print "[Bit Error] Line", lineNum, ": Unknown label"
+                errCount += 1
+                target = codeLen
+            end
+        end
+        emit_jmp_off(target)
+        return 0
+    end
+
+    # 6. `bulao <label>` -> CALL rel32
+    if tok_eq5(0, 98, 117, 108, 97, 111) == 1 and tokCount >= 2
+        target = 0
+        if passNum == 2
+            target = lookup_label(tok_addr(1))
+            if target < 0
+                print "[Bit Error] Line", lineNum, ": Unknown function label"
+                errCount += 1
+                target = codeLen
+            end
+        end
+        emit_call_off(target)
+        return 0
+    end
+
+    # 7. `agar ... to jao <label>` -> Conditional Jumps
+    #    agar barabar to jao L             -> JE  (0x84)
+    #    agar barabar nahi to jao L        -> JNE (0x85)
+    #    agar chota to jao L               -> JL  (0x8C)
+    #    agar chota ya barabar to jao L    -> JLE (0x8E)
+    #    agar bara to jao L                -> JG  (0x8F)
+    #    agar bara ya barabar to jao L     -> JGE (0x8D)
+    if tok_eq4(0, 97, 103, 97, 114) == 1 and tokCount >= 5
+        cc = 0
+        lblIdx = tokCount - 1
+        # barabar (b,a,r,a,b,a,r)
+        if tok_eq7(1, 98, 97, 114, 97, 98, 97, 114) == 1
+            if tok_eq4(2, 110, 97, 104, 105) == 1
+                cc = 0x85
+            else
+                cc = 0x84
+            end
+        # chota (c,h,o,t,a)
+        elif tok_eq5(1, 99, 104, 111, 116, 97) == 1
+            if tok_eq2(2, 121, 97) == 1
+                cc = 0x8E
+            else
+                cc = 0x8C
+            end
+        # bara (b,a,r,a)
+        elif tok_eq4(1, 98, 97, 114, 97) == 1
+            if tok_eq2(2, 121, 97) == 1
+                cc = 0x8D
+            else
+                cc = 0x8F
+            end
+        end
+        if cc != 0
+            target = 0
+            if passNum == 2
+                target = lookup_label(tok_addr(lblIdx))
+                if target < 0
+                    print "[Bit Error] Line", lineNum, ": Unknown jump label"
+                    errCount += 1
+                    target = codeLen
+                end
+            end
+            emit_jcc_off(cc, target)
+            return 0
+        end
+    end
+
+    # 8. `stack par <reg> rakho` -> PUSH <reg>
+    #    `stack sa <reg> nikalo` -> POP  <reg>
+    if tok_eq5(0, 115, 116, 97, 99, 107) == 1 and tokCount >= 4
+        r = parse_reg(2)
+        if r >= 0
+            if tok_eq3(1, 112, 97, 114) == 1
+                enc_push_r(r)
+                return 0
+            elif tok_eq2(1, 115, 97) == 1
+                enc_pop_r(r)
+                return 0
+            end
+        end
+    end
+
+    # 9. `lafz "..." dikhao` -> Print string literal + newline (PE64 mode)
+    if tok_eq4(0, 108, 97, 102, 122) == 1 and hasStrLit == 1
+        if binMode == 0
+            strOff = rdataLen
+            if passNum == 1
+                k = 0
+                while k < strLitLen
+                    ram8[RDATA_BUF + rdataLen] = ram8[STR_TMP + k]
+                    rdataLen += 1
+                    k += 1
+                end
+                ram8[RDATA_BUF + rdataLen] = 10
+                rdataLen += 1
+            else
+                # In pass 2, advance rdataLen identically to match pass 1 offsets
+                rdataLen += strLitLen + 1
+            end
+            # Save rcx, rdx; lea rcx, [rip + RDATA_RVA + strOff]; mov rdx, len; call __bit_print_str; restore
+            enc_push_r(1)
+            enc_push_r(2)
+            emit_lea_rip(1, RDATA_RVA + strOff)
+            enc_mov_ri(2, strLitLen + 1)
+            emit_call_off(OFF_PRINT_STR)
+            enc_pop_r(2)
+            enc_pop_r(1)
+        end
+        return 0
+    end
+
+    # 9b. `lafz_joro <dst>, <left>, <right>` -> Concatenate two C-strings -> ptr in <dst>
+    t0lj = tok_addr(0)
+    if to_lower(ram8[t0lj]) == 108 and to_lower(ram8[t0lj+1]) == 97 and to_lower(ram8[t0lj+2]) == 102 and to_lower(ram8[t0lj+3]) == 122 and ram8[t0lj+4] == 95 and tokCount >= 4 and binMode == 0
+        rDst = parse_reg(1)
+        rL   = parse_reg(2)
+        rR   = parse_reg(3)
+        if rDst >= 0 and rL >= 0 and rR >= 0
+            enc_push_r(rL)
+            enc_push_r(rR)
+            enc_pop_r(2) # rdx = right
+            enc_pop_r(1) # rcx = left
+            emit_call_off(OFF_STR_CONCAT)
+            if rDst != 0
+                enc_mov_rr(rDst, 0)
+            end
+            return 0
+        end
+    end
+
+    # 10. Memory Store: `[base (+disp)] ma [byte] <srcReg> rakho`
+    if ram8[tok_addr(0)] == 91
+        if parse_mem_operand(0) == 1
+            base = ram64[0x004F10]
+            disp = ram64[0x004F18]
+            nxt  = ram64[0x004F20]
+            # Expect `ma`
+            if nxt < tokCount and tok_eq2(nxt, 109, 97) == 1
+                isByte = 0
+                srcIdx = nxt + 1
+                if srcIdx < tokCount and tok_eq4(srcIdx, 98, 121, 116, 101) == 1
+                    isByte = 1
+                    srcIdx += 1
+                end
+                srcReg = parse_reg(srcIdx)
+                if srcReg >= 0
+                    if isByte == 1
+                        enc_mov_mr8(base, disp, srcReg)
+                    else
+                        enc_mov_mr(base, disp, srcReg)
+                    end
+                    return 0
+                end
+            end
+        end
+    end
+
+    # 11. Register-first instructions (`reg1 ...`)
+    dst = parse_reg(0)
+    if dst >= 0
+        # 11a. `<reg> dikhao` -> Print signed 64-bit integer in <reg>
+        if tokCount >= 2 and tok_eq6(1, 100, 105, 107, 104, 97, 111) == 1
+            if binMode == 0
+                if dst != 0
+                    enc_push_r(0)
+                    enc_mov_rr(0, dst)
+                    emit_call_off(OFF_PRINT_I64)
+                    enc_pop_r(0)
+                else
+                    emit_call_off(OFF_PRINT_I64)
+                end
+            end
+            return 0
+        end
+
+        # 11a2. `<reg> lafz_dikhao` -> Print null-terminated C-string at pointer <reg> + '\n'
+        t1ld = tok_addr(1)
+        if tokCount >= 2 and to_lower(ram8[t1ld]) == 108 and to_lower(ram8[t1ld+1]) == 97 and to_lower(ram8[t1ld+2]) == 102 and to_lower(ram8[t1ld+3]) == 122 and ram8[t1ld+4] == 95
+            if binMode == 0
+                enc_push_r(1)
+                enc_mov_rr(1, dst)
+                emit_call_off(OFF_PRINT_CSTR)
+                enc_pop_r(1)
+            end
+            return 0
+        end
+
+        # 11b. `<reg> ma ...` (MOV / LEA / LOAD / ADD)
+        if tokCount >= 4 and tok_eq2(1, 109, 97) == 1
+            lastTok = tokCount - 1
+            # `... joro` -> ADD
+            if tok_eq4(lastTok, 106, 111, 114, 111) == 1
+                srcReg = parse_reg(2)
+                if srcReg >= 0
+                    enc_alu_rr(0x01, dst, srcReg)
+                    return 0
+                end
+                imm = parse_int_tok(2)
+                if ram64[0x004F00] == 1
+                    enc_alu_ri(0, dst, imm)
+                    return 0
+                end
+            end
+            # `... rakho` -> MOV / LOAD / LEA / LAFZ PTR
+            if tok_eq5(lastTok, 114, 97, 107, 104, 111) == 1
+                # Case 0: `<dst> ma lafz "..." rakho` -> load real null-terminated .rdata string pointer into <dst>!
+                if tok_eq4(2, 108, 97, 102, 122) == 1 and hasStrLit == 1
+                    if binMode == 0
+                        strOff = rdataLen
+                        if passNum == 1
+                            k = 0
+                            while k < strLitLen
+                                if rdataLen < 131000
+                                    ram8[RDATA_BUF + rdataLen] = ram8[STR_TMP + k]
+                                    rdataLen += 1
+                                end
+                                k += 1
+                            end
+                            if rdataLen < 131000
+                                ram8[RDATA_BUF + rdataLen] = 0
+                                rdataLen += 1
+                            end
+                        else
+                            rdataLen += strLitLen + 1
+                        end
+                        emit_lea_rip(dst, RDATA_RVA + strOff)
+                    end
+                    return 0
+                end
+                # Case 1: `<dst> ma byte [base+disp] rakho`
+                if tok_eq4(2, 98, 121, 116, 101) == 1 and ram8[tok_addr(3)] == 91
+                    if parse_mem_operand(3) == 1
+                        enc_movzx_rm8(dst, ram64[0x004F10], ram64[0x004F18])
+                        return 0
+                    end
+                end
+                # Case 2: `<dst> ma [base+disp] ... rakho` (LOAD or LEA `ka address`)
+                if ram8[tok_addr(2)] == 91
+                    if parse_mem_operand(2) == 1
+                        base = ram64[0x004F10]
+                        disp = ram64[0x004F18]
+                        nxt  = ram64[0x004F20]
+                        # Check for `ka address` -> LEA!
+                        if nxt + 1 < tokCount and tok_eq2(nxt, 107, 97) == 1 and tok_eq7(nxt + 1, 97, 100, 100, 114, 101, 115, 115) == 1
+                            enc_lea_rm(dst, base, disp)
+                            return 0
+                        else
+                            enc_mov_rm(dst, base, disp)
+                            return 0
+                        end
+                    end
+                end
+                # Case 3: `<dst> ma <srcReg> rakho` -> MOV r, r
+                srcReg = parse_reg(2)
+                if srcReg >= 0
+                    enc_mov_rr(dst, srcReg)
+                    return 0
+                end
+                # Case 4: `<dst> ma <imm> rakho` -> MOV r, imm
+                imm = parse_int_tok(2)
+                if ram64[0x004F00] == 1
+                    enc_mov_ri(dst, imm)
+                    return 0
+                end
+            end
+        end
+
+        # 11c. `<reg> sa <src/imm> ghatao` -> SUB
+        if tokCount >= 4 and tok_eq2(1, 115, 97) == 1 and tok_eq6(tokCount - 1, 103, 104, 97, 116, 97, 111) == 1
+            srcReg = parse_reg(2)
+            if srcReg >= 0
+                enc_alu_rr(0x29, dst, srcReg)
+                return 0
+            end
+            imm = parse_int_tok(2)
+            if ram64[0x004F00] == 1
+                enc_alu_ri(5, dst, imm)
+                return 0
+            end
+        end
+
+        # 11d. `<reg> ko <src/imm> sa zarb do` / `taqseem karo` / `baki nikalo` / `bayen khiskao` / `dayen khiskao`
+        if tokCount >= 5 and tok_eq2(1, 107, 111) == 1
+            # zarb do -> IMUL
+            if tok_eq4(tokCount - 2, 122, 97, 114, 98) == 1
+                srcReg = parse_reg(2)
+                if srcReg >= 0
+                    enc_imul_rr(dst, srcReg)
+                    return 0
+                end
+                imm = parse_int_tok(2)
+                if ram64[0x004F00] == 1
+                    enc_imul_ri(dst, imm)
+                    return 0
+                end
+            end
+            # taqseem karo -> CQO; IDIV r11 (safe even when srcReg is reg4/rdx, reg1/rax, or dst is reg10/r11!)
+            if tok_eq7(tokCount - 2, 116, 97, 113, 115, 101, 101, 109) == 1
+                srcReg = parse_reg(2)
+                if srcReg >= 0
+                    if dst == 11
+                        enc_push_r(srcReg)
+                        enc_mov_rr(0, 11)
+                        enc_pop_r(11)
+                    else
+                        enc_mov_rr(11, srcReg)
+                        if dst != 0
+                            enc_mov_rr(0, dst)
+                        end
+                    end
+                    enc_idiv_r(11)
+                    if dst != 0
+                        enc_mov_rr(dst, 0)
+                    end
+                    return 0
+                end
+            end
+            # baki nikalo -> CQO; IDIV r11; mov dst, rdx (safe even when srcReg is reg4/rdx or dst is reg10/r11!)
+            if tok_eq4(tokCount - 2, 98, 97, 107, 105) == 1
+                srcReg = parse_reg(2)
+                if srcReg >= 0
+                    if dst == 11
+                        enc_push_r(srcReg)
+                        enc_mov_rr(0, 11)
+                        enc_pop_r(11)
+                    else
+                        enc_mov_rr(11, srcReg)
+                        if dst != 0
+                            enc_mov_rr(0, dst)
+                        end
+                    end
+                    enc_idiv_r(11)
+                    enc_mov_rr(dst, 2)
+                    return 0
+                end
+            end
+            # bayen khiskao -> SHL dst, imm
+            if tok_eq5(tokCount - 2, 98, 97, 121, 101, 110) == 1
+                imm = parse_int_tok(2)
+                if ram64[0x004F00] == 1
+                    enc_shift_ri(4, dst, imm)
+                    return 0
+                end
+            end
+            # dayen khiskao -> SHR dst, imm
+            if tok_eq5(tokCount - 2, 100, 97, 121, 101, 110) == 1
+                imm = parse_int_tok(2)
+                if ram64[0x004F00] == 1
+                    enc_shift_ri(5, dst, imm)
+                    return 0
+                end
+            end
+        end
+
+        # 11e. `<reg> aur <src/imm> ka muqabla karo` -> CMP
+        if tokCount >= 5 and tok_eq3(1, 97, 117, 114) == 1
+            srcReg = parse_reg(2)
+            if srcReg >= 0
+                enc_alu_rr(0x39, dst, srcReg)
+                return 0
+            end
+            imm = parse_int_tok(2)
+            if ram64[0x004F00] == 1
+                enc_alu_ri(7, dst, imm)
+                return 0
+            end
+        end
+
+        # 11e2. Direct Single-Bit Hardware Manipulation:
+        #       `<reg> ka bit <N|reg> on karo`   -> BTS (set bit to 1)
+        #       `<reg> ka bit <N|reg> off karo`  -> BTR (set bit to 0)
+        #       `<reg> ka bit <N|reg> ulat karo` -> BTC (flip bit 0<->1)
+        #       `<reg> ka bit <N|reg> parho`     -> BT + mov dst,0 + adc dst,0 (read bit as 0/1)
+        if tokCount >= 5 and tok_eq2(1, 107, 97) == 1 and tok_eq3(2, 98, 105, 116) == 1
+            bExt = 0
+            bOp2 = 0
+            isRead = 0
+            if tok_eq2(4, 111, 110) == 1
+                bExt = 5
+                bOp2 = 0xAB
+            elif tok_eq3(4, 111, 102, 102) == 1
+                bExt = 6
+                bOp2 = 0xB3
+            elif tok_eq4(4, 117, 108, 97, 116) == 1
+                bExt = 7
+                bOp2 = 0xBB
+            elif tok_eq5(4, 112, 97, 114, 104, 111) == 1
+                bExt = 4
+                bOp2 = 0xA3
+                isRead = 1
+            end
+            if bExt != 0
+                idxReg = parse_reg(3)
+                if idxReg >= 0
+                    enc_bit_rr(bOp2, dst, idxReg)
+                else
+                    bImm = parse_int_tok(3)
+                    enc_bit_ri(bExt, dst, bImm)
+                end
+                if isRead == 1
+                    # mov dst, 0 (preserves CF!); adc dst, 0 (dst = CF = 0 or 1!)
+                    enc_mov_ri(dst, 0)
+                    enc_alu_ri(2, dst, 0)
+                end
+                return 0
+            end
+        end
+
+        # 11e3. `<reg> ke bits ulat karo` -> NOT r64 (~reg, flip all 64 bits)
+        if tokCount >= 4 and tok_eq2(1, 107, 101) == 1 and tok_eq4(2, 98, 105, 116, 115) == 1
+            enc_not_r(dst)
+            return 0
+        end
+
+        # 11f. Bitwise: `<reg> aur_bit <src> karo` (AND), `ya_bit` (OR), `xor_bit` (XOR)
+        if tokCount >= 3
+            srcReg = parse_reg(2)
+            if srcReg >= 0
+                if tok_eq7(1, 97, 117, 114, 95, 98, 105, 116) == 1
+                    enc_alu_rr(0x21, dst, srcReg)
+                    return 0
+                elif tok_eq6(1, 121, 97, 95, 98, 105, 116) == 1
+                    enc_alu_rr(0x09, dst, srcReg)
+                    return 0
+                elif tok_eq7(1, 120, 111, 114, 95, 98, 105, 116) == 1
+                    enc_alu_rr(0x31, dst, srcReg)
+                    return 0
+                end
+            end
+        end
+    end
+
+    if passNum == 2
+        print "[Bit Syntax Error] Line", lineNum
+        errCount += 1
+    end
+    return 0
+end
+
+# ==================== 2-PASS ASSEMBLER DRIVER ====================
+fn run_pass(pnum, srcSize)
+    passNum = pnum
+    codeLen = 0
+    rdataLen = 0
+    lineNum = 0
+    if binMode == 0
+        emit_pe64_runtime()
+    end
+    pos = 0
+    while pos < srcSize
+        lineStart = pos
+        while pos < srcSize and ram8[SRC_BUF + pos] != 10
+            pos += 1
+        end
+        lineEnd = pos
+        if pos < srcSize and ram8[SRC_BUF + pos] == 10
+            pos += 1
+        end
+        lineNum += 1
+        tokenize_line(SRC_BUF + lineStart, SRC_BUF + lineEnd)
+        assemble_line()
+    end
+    # Ensure user_main returns cleanly in PE64 mode
+    if binMode == 0
+        emit8(0xC3)
+    end
+    return 0
+end
+
+# ==================== PE64 STANDALONE .EXE BUILDER ====================
+fn pe_u8(off, v)
+    ram8[PE_BUF + off] = v & 0xFF
+    return 0
+end
+
+fn pe_u16(off, v)
+    ram16[PE_BUF + off] = v & 0xFFFF
+    return 0
+end
+
+fn pe_u32(off, v)
+    ram32[PE_BUF + off] = v & 0xFFFFFFFF
+    return 0
+end
+
+fn pe_u64(off, v)
+    ram64[PE_BUF + off] = v
+    return 0
+end
+
+fn pe_str(off, s0, s1, s2, s3, s4, s5, s6, s7)
+    pe_u8(off + 0, s0)
+    pe_u8(off + 1, s1)
+    pe_u8(off + 2, s2)
+    pe_u8(off + 3, s3)
+    pe_u8(off + 4, s4)
+    pe_u8(off + 5, s5)
+    pe_u8(off + 6, s6)
+    pe_u8(off + 7, s7)
+    return 0
+end
+
+fn align_up(v, a)
+    rem = v % a
+    if rem == 0
+        return v
+    end
+    return v + (a - rem)
+end
+
+fn write_pe64_exe()
+    textFileSz  = align_up(codeLen, 0x200)
+    if textFileSz == 0 then textFileSz = 0x200
+    rdataFileSz = align_up(rdataLen, 0x200)
+    if rdataFileSz == 0 then rdataFileSz = 0x200
+    idataFileSz = 0x200
+
+    textFileOff  = 0x200
+    rdataFileOff = textFileOff + textFileSz
+    idataFileOff = rdataFileOff + rdataFileSz
+    totalFileSz  = idataFileOff + idataFileSz
+    sizeOfImage  = IDATA_RVA + 0x1000
+
+    # Zero PE buffer
+    i = 0
+    while i < totalFileSz
+        ram8[PE_BUF + i] = 0
+        i += 1
+    end
+
+    # DOS Header ("MZ")
+    pe_u8(0, 0x4D)
+    pe_u8(1, 0x5A)
+    pe_u32(0x3C, 0x80) # e_lfanew = 0x80
+
+    # PE Signature ("PE\0\0") at 0x80
+    pe_u8(0x80, 0x50)
+    pe_u8(0x81, 0x45)
+    # COFF Header (0x84..0x97)
+    pe_u16(0x84, 0x8664) # Machine = AMD64
+    pe_u16(0x86, 3)      # NumberOfSections = 3 (.text, .rdata, .idata)
+    pe_u16(0x94, 0xF0)   # SizeOfOptionalHeader = 240
+    pe_u16(0x96, 0x0022) # Characteristics = EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+
+    # Optional Header PE32+ (0x98..0x187)
+    pe_u16(0x98, 0x020B)       # Magic = PE32+
+    pe_u32(0x9C, textFileSz)   # SizeOfCode
+    pe_u32(0xA8, TEXT_RVA)     # AddressOfEntryPoint = 0x1000
+    pe_u32(0xAC, TEXT_RVA)     # BaseOfCode
+    pe_u64(0xB0, 0x140000000)  # ImageBase
+    pe_u32(0xB8, 0x1000)       # SectionAlignment
+    pe_u32(0xBC, 0x200)        # FileAlignment
+    pe_u16(0xC0, 6)            # MajorOSVersion
+    pe_u16(0xC8, 6)            # MajorSubsystemVersion
+    pe_u32(0xD0, sizeOfImage)  # SizeOfImage
+    pe_u32(0xD4, 0x200)        # SizeOfHeaders
+    pe_u16(0xDC, 3)            # Subsystem = WINDOWS_CUI (Console)
+    pe_u64(0xE0, 0x100000)     # SizeOfStackReserve
+    pe_u64(0xE8, 0x10000)      # SizeOfStackCommit
+    pe_u64(0xF0, 0x100000)     # SizeOfHeapReserve
+    pe_u64(0xF8, 0x1000)       # SizeOfHeapCommit
+    pe_u32(0x104, 16)          # NumberOfRvaAndSizes
+    # DataDirectory[1]: Import Table (at 0x108 + 8 = 0x110)
+    pe_u32(0x110, IDATA_RVA)
+    pe_u32(0x114, 40)
+    # DataDirectory[12]: IAT (at 0x108 + 96 = 0x168) -> 8 imports + null = 72 bytes
+    pe_u32(0x168, IDATA_RVA + 0x80)
+    pe_u32(0x16C, 72)
+
+    # Section 1: .text (at 0x188) — VirtualSize 0x80000 so 0x1000 + 0x80000 == RDATA_RVA (0x81000)
+    pe_str(0x188, 46, 116, 101, 120, 116, 0, 0, 0)
+    pe_u32(0x190, 0x80000)
+    pe_u32(0x194, TEXT_RVA)
+    pe_u32(0x198, textFileSz)
+    pe_u32(0x19C, textFileOff)
+    pe_u32(0x1AC, 0x60000020) # CODE | EXECUTE | READ
+
+    # Section 2: .rdata (at 0x1B0) — VirtualSize 0x20000 so 0x81000 + 0x20000 == IDATA_RVA (0xA1000)
+    pe_str(0x1B0, 46, 114, 100, 97, 116, 97, 0, 0)
+    pe_u32(0x1B8, 0x20000)
+    pe_u32(0x1BC, RDATA_RVA)
+    pe_u32(0x1C0, rdataFileSz)
+    pe_u32(0x1C4, rdataFileOff)
+    pe_u32(0x1D4, 0x40000040) # INITIALIZED_DATA | READ
+
+    # Section 3: .idata (at 0x1D8)
+    pe_str(0x1D8, 46, 105, 100, 97, 116, 97, 0, 0)
+    pe_u32(0x1E0, 0x1000)
+    pe_u32(0x1E4, IDATA_RVA)
+    pe_u32(0x1E8, idataFileSz)
+    pe_u32(0x1EC, idataFileOff)
+    pe_u32(0x1FC, 0xC0000040) # INITIALIZED_DATA | READ | WRITE
+
+    # Copy .text bytes
+    i = 0
+    while i < codeLen
+        ram8[PE_BUF + textFileOff + i] = ram8[CODE_BUF + i]
+        i += 1
+    end
+
+    # Copy .rdata bytes
+    i = 0
+    while i < rdataLen
+        ram8[PE_BUF + rdataFileOff + i] = ram8[RDATA_BUF + i]
+        i += 1
+    end
+
+    # Build .idata (kernel32.dll: 8 Win64 APIs)
+    id = idataFileOff
+    # IMAGE_IMPORT_DESCRIPTOR[0]:
+    pe_u32(id + 0x00, IDATA_RVA + 0x30) # OriginalFirstThunk (ILT)
+    pe_u32(id + 0x0C, IDATA_RVA + 0xD0) # Name ("KERNEL32.dll")
+    pe_u32(id + 0x10, IDATA_RVA + 0x80) # FirstThunk (IAT)
+
+    # ILT (+0x30..+0x6F) & IAT (+0x80..+0xBF)
+    pe_u64(id + 0x30, IDATA_RVA + 0xE0)  # ExitProcess
+    pe_u64(id + 0x38, IDATA_RVA + 0xF0)  # GetStdHandle
+    pe_u64(id + 0x40, IDATA_RVA + 0x100) # WriteFile
+    pe_u64(id + 0x48, IDATA_RVA + 0x110) # GetCommandLineA
+    pe_u64(id + 0x50, IDATA_RVA + 0x124) # CreateFileA
+    pe_u64(id + 0x58, IDATA_RVA + 0x134) # ReadFile
+    pe_u64(id + 0x60, IDATA_RVA + 0x140) # CloseHandle
+    pe_u64(id + 0x68, IDATA_RVA + 0x150) # VirtualAlloc
+
+    pe_u64(id + 0x80, IDATA_RVA + 0xE0)
+    pe_u64(id + 0x88, IDATA_RVA + 0xF0)
+    pe_u64(id + 0x90, IDATA_RVA + 0x100)
+    pe_u64(id + 0x98, IDATA_RVA + 0x110)
+    pe_u64(id + 0xA0, IDATA_RVA + 0x124)
+    pe_u64(id + 0xA8, IDATA_RVA + 0x134)
+    pe_u64(id + 0xB0, IDATA_RVA + 0x140)
+    pe_u64(id + 0xB8, IDATA_RVA + 0x150)
+
+    # +0xD0: "KERNEL32.dll\0"
+    pe_str(id + 0xD0, 75, 69, 82, 78, 69, 76, 51, 50)
+    pe_str(id + 0xD8, 46, 100, 108, 108, 0, 0, 0, 0)
+
+    # +0xE0: Hint(0) + "ExitProcess\0"
+    pe_u16(id + 0xE0, 0)
+    pe_str(id + 0xE2, 69, 120, 105, 116, 80, 114, 111, 99)
+    pe_str(id + 0xEA, 101, 115, 115, 0, 0, 0, 0, 0)
+
+    # +0xF0: Hint(0) + "GetStdHandle\0"
+    pe_u16(id + 0xF0, 0)
+    pe_str(id + 0xF2, 71, 101, 116, 83, 116, 100, 72, 97)
+    pe_str(id + 0xFA, 110, 100, 108, 101, 0, 0, 0, 0)
+
+    # +0x100: Hint(0) + "WriteFile\0"
+    pe_u16(id + 0x100, 0)
+    pe_str(id + 0x102, 87, 114, 105, 116, 101, 70, 105, 108)
+    pe_u8(id + 0x10A, 101)
+    pe_u8(id + 0x10B, 0)
+
+    # +0x110: Hint(0) + "GetCommandLineA\0"
+    pe_u16(id + 0x110, 0)
+    pe_str(id + 0x112, 71, 101, 116, 67, 111, 109, 109, 97)
+    pe_str(id + 0x11A, 110, 100, 76, 105, 110, 101, 65, 0)
+
+    # +0x124: Hint(0) + "CreateFileA\0"
+    pe_u16(id + 0x124, 0)
+    pe_str(id + 0x126, 67, 114, 101, 97, 116, 101, 70, 105)
+    pe_str(id + 0x12E, 108, 101, 65, 0, 0, 0, 0, 0)
+
+    # +0x134: Hint(0) + "ReadFile\0"
+    pe_u16(id + 0x134, 0)
+    pe_str(id + 0x136, 82, 101, 97, 100, 70, 105, 108, 101)
+    pe_u8(id + 0x13E, 0)
+
+    # +0x140: Hint(0) + "CloseHandle\0"
+    pe_u16(id + 0x140, 0)
+    pe_str(id + 0x142, 67, 108, 111, 115, 101, 72, 97, 110)
+    pe_str(id + 0x14A, 100, 108, 101, 0, 0, 0, 0, 0)
+
+    # +0x150: Hint(0) + "VirtualAlloc\0"
+    pe_u16(id + 0x150, 0)
+    pe_str(id + 0x152, 86, 105, 114, 116, 117, 97, 108, 65)
+    pe_str(id + 0x15A, 108, 108, 111, 99, 0, 0, 0, 0)
+
+    return totalFileSz
+end
+
+# ==================== CLI ARGUMENT PARSER (BOUNDS-SAFE) ====================
+fn copy_next_arg(posPtr, dstAddr)
+    i = ram64[posPtr]
+    while ram8[i] == 32 or ram8[i] == 9
+        i += 1
+    end
+    if ram8[i] == 0 or ram8[i] == 13 or ram8[i] == 10
+        ram8[dstAddr] = 0
+        ram64[posPtr] = i
+        return 0
+    end
+    dst = dstAddr
+    maxDst = dstAddr + 1000
+    if dstAddr == 0x004E00 then maxDst = dstAddr + 240
+    if ram8[i] == 34
+        i += 1
+        while ram8[i] != 0 and ram8[i] != 34
+            if dst < maxDst
+                ram8[dst] = ram8[i]
+                dst += 1
+            end
+            i += 1
+        end
+        if ram8[i] == 34 then i += 1
+    else
+        while ram8[i] != 0 and ram8[i] != 32 and ram8[i] != 9 and ram8[i] != 13 and ram8[i] != 10
+            if dst < maxDst
+                ram8[dst] = ram8[i]
+                dst += 1
+            end
+            i += 1
+        end
+    end
+    ram8[dst] = 0
+    ram64[posPtr] = i
+    return dst - dstAddr
+end
+
+fn parse_cli()
+    cmdPtr = GetCommandLineA()
+    strncpy(ram_str(CMD_BUF), cmdPtr, 4090)
+    ram8[CMD_BUF + 4090] = 0
+    ram64[0x004F80] = CMD_BUF
+    # Skip argv[0] (program name)
+    copy_next_arg(0x004F80, 0x004E00)
+
+    hasIn = 0
+    hasOut = 0
+    while copy_next_arg(0x004F80, 0x004E00) > 0
+        # Check flags: -o, --bin
+        if ram8[0x004E00] == 45 and ram8[0x004E01] == 111 and ram8[0x004E02] == 0
+            if copy_next_arg(0x004F80, OUT_PATH) > 0
+                hasOut = 1
+            end
+        elif ram8[0x004E00] == 45 and ram8[0x004E01] == 45 and ram8[0x004E02] == 98 and ram8[0x004E03] == 105 and ram8[0x004E04] == 110
+            binMode = 1
+        else
+            if hasIn == 0
+                strncpy(ram_str(IN_PATH), ram_str(0x004E00), 1000)
+                ram8[IN_PATH + 1000] = 0
+                hasIn = 1
+            end
+        end
+    end
+
+    if hasIn == 0
+        return 0
+    end
+
+    # Default output path: replace extension with .exe (or .bin)
+    if hasOut == 0
+        i = 0
+        lastDot = -1
+        while ram8[IN_PATH + i] != 0
+            ram8[OUT_PATH + i] = ram8[IN_PATH + i]
+            if ram8[IN_PATH + i] == 46
+                lastDot = i
+            end
+            i += 1
+        end
+        if lastDot >= 0
+            i = lastDot
+        end
+        ram8[OUT_PATH + i] = 46
+        if binMode == 1
+            ram8[OUT_PATH + i + 1] = 98
+            ram8[OUT_PATH + i + 2] = 105
+            ram8[OUT_PATH + i + 3] = 110
+        else
+            ram8[OUT_PATH + i + 1] = 101
+            ram8[OUT_PATH + i + 2] = 120
+            ram8[OUT_PATH + i + 3] = 101
+        end
+        ram8[OUT_PATH + i + 4] = 0
+    end
+    return 1
+end
+
+# ==================== MAIN ENTRY ====================
+if parse_cli() == 0
+    print "Bit Assembler v1.0 (Written 100% in Pure Native Zvan !VM.!GC)"
+    print "Pure Roman Urdu x86-64 Assembly -> Direct Machine Code & Native .exe"
+    print "Usage: bit.exe <program.bit> [-o <output.exe>] [--bin]"
+    return 0
+end
+
+fp = fopen(ram_str(IN_PATH), "rb")
+if fp == 0
+    print "[Bit Error] Cannot open input file:", ram_str(IN_PATH)
+    return 1
+end
+srcSize = fread(ram_str(SRC_BUF), 1, 1572864, fp)
+fclose(fp)
+
+# Pass 1: Collect labels & calculate exact offsets
+run_pass(1, srcSize)
+# Pass 2: Emit exact x86-64 machine code
+run_pass(2, srcSize)
+
+if errCount > 0
+    print "[Bit] Assembly failed with errors:", errCount
+    return 1
+end
+
+outFp = fopen(ram_str(OUT_PATH), "wb")
+if outFp == 0
+    print "[Bit Error] Cannot write output file:", ram_str(OUT_PATH)
+    return 1
+end
+
+if binMode == 1
+    fwrite(ram_str(CODE_BUF), 1, codeLen, outFp)
+    fclose(outFp)
+    print "[Bit] Assembled raw x86-64 machine code:", ram_str(OUT_PATH), "(", codeLen, "bytes )"
+else
+    peSize = write_pe64_exe()
+    fwrite(ram_str(PE_BUF), 1, peSize, outFp)
+    fclose(outFp)
+    print "[Bit] Assembled standalone Native PE64 .exe:", ram_str(OUT_PATH), "(", peSize, "bytes,", codeLen, "B code )"
+end
+return 0

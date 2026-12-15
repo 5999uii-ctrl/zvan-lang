@@ -1,0 +1,736 @@
+import zavn.lowworkofHW.!VM.!GC;
+
+# ==============================================================================
+# ZVAN SELF-HOSTED NATIVE VIRTUAL MACHINE (`self_vm.zvan` -> `zvan_self_vm.exe`)
+# Architecture: 95% Pure Native Zvan (!VM.!GC) + 5% Inline x86-64 Assembly (`asm`)
+# Zero C++! Zero STL! Zero GC! Zero `zvan_rt.bin`! (~10 KB Pure Machine Code!)
+# Directly loads and executes real Zvan `.zbc` bytecode files on native hardware!
+# ==============================================================================
+
+# Direct Windows OS DLL FFI (Zero CRT Wrapper!)
+extern fn GetCommandLineA() from "kernel32.dll"
+extern fn strcpy(dst, src) from "msvcrt.dll"
+extern fn fopen(path, mode) from "msvcrt.dll"
+extern fn fread(buf, esz, cnt, fp) from "msvcrt.dll"
+extern fn fclose(fp) from "msvcrt.dll"
+extern fn putchar(ch) from "msvcrt.dll"
+
+# --- Memory Map inside 4MB Zero-GC Flat RAM ---
+# 0x001000 : Command-line string buffer
+# 0x002000 : Parsed .zbc file path buffer
+# 0x010000 : Raw .zbc file bytes (128 KB)
+# 0x040000 : String Pool offsets [i*8] & lengths at 0x048000 [i*8]
+# 0x050000 : Null-terminated String Pool & Dynamic Strings Arena
+# 0x080000 : Function Table [i*32]: nameOff, arity, localCount, codeOffset
+# 0x0A0000 : VM Value Stack tags [sp*8] & values at 0x0A8000 [sp*8]
+#            Tags: 0=null, 1=bool, 2=int, 3=strOff, 4=listOff
+# 0x0B0000 : Globals Table tags [nameIdx*8] & values at 0x0B8000 [nameIdx*8]
+# 0x0C0000 : Locals Stack tags [slot*8] & values at 0x0C8000 [slot*8]
+# 0x0D0000 : Call Frame Stack [fp*24]: retIp, localsBase, localsCount
+# 0x100000 : Dynamic List Heap (each list: count at [base], tags at [base+8+i*16], vals at [base+16+i*16])
+
+fn read_u8(addr)
+    return ram8[addr]
+end
+
+fn read_u16(addr)
+    return ram16[addr]
+end
+
+fn read_u32(addr)
+    return ram32[addr]
+end
+
+fn read_i64(addr)
+    return ram64[addr]
+end
+
+# 5% Inline x86-64 Hardware Primitives (`mfence` & `pause` & `rdtsc`)
+fn hw_memory_barrier()
+    asm 0x0F, 0xAE, 0xF0
+    return 0
+end
+
+fn hw_cpu_relax()
+    asm 0xF3, 0x90
+    return 0
+end
+
+fn print_cstr_ram(off)
+    i = off
+    while ram8[i] != 0
+        putchar(ram8[i])
+        i += 1
+    end
+    return 0
+end
+
+fn print_int_raw(n)
+    if n < 0
+        putchar(45)
+        n = 0 - n
+    end
+    if n == 0
+        putchar(48)
+        return 0
+    end
+    buf = 0x003000
+    len = 0
+    while n > 0
+        d = n % 10
+        ram8[buf + len] = 48 + d
+        len += 1
+        n = n / 10
+    end
+    while len > 0
+        len -= 1
+        putchar(ram8[buf + len])
+    end
+    return 0
+end
+
+fn print_vm_val(tag, val)
+    if tag == 0
+        putchar(110)
+        putchar(117)
+        putchar(108)
+        putchar(108)
+        return 0
+    end
+    if tag == 1
+        if val != 0
+            putchar(116)
+            putchar(114)
+            putchar(117)
+            putchar(101)
+        else
+            putchar(102)
+            putchar(97)
+            putchar(108)
+            putchar(115)
+            putchar(101)
+        end
+        return 0
+    end
+    if tag == 2
+        print_int_raw(val)
+        return 0
+    end
+    if tag == 3
+        print_cstr_ram(val)
+        return 0
+    end
+    if tag == 4
+        putchar(91)
+        cnt = ram64[val]
+        i = 0
+        while i < cnt
+            if i > 0
+                putchar(44)
+                putchar(32)
+            end
+            et = ram64[val + 8 + i * 16]
+            ev = ram64[val + 16 + i * 16]
+            print_vm_val(et, ev)
+            i += 1
+        end
+        putchar(93)
+        return 0
+    end
+    return 0
+end
+
+fn cstr_eq_ram(a, b)
+    i = 0
+    while 1 == 1
+        ca = ram8[a + i]
+        cb = ram8[b + i]
+        if ca != cb then return 0
+        if ca == 0 then return 1
+        i += 1
+    end
+    return 0
+end
+
+# Extract first CLI argument (after executable name) from GetCommandLineA()
+fn parse_cli_arg()
+    cmdPtr = GetCommandLineA()
+    strcpy(ram_str(0x001000), cmdPtr)
+    i = 0x001000
+    # Skip program name (quoted or unquoted)
+    if ram8[i] == 34
+        i += 1
+        while ram8[i] != 0 and ram8[i] != 34
+            i += 1
+        end
+        if ram8[i] == 34 then i += 1
+    else
+        while ram8[i] != 0 and ram8[i] != 32 and ram8[i] != 9
+            i += 1
+        end
+    end
+    # Skip whitespace
+    while ram8[i] == 32 or ram8[i] == 9
+        i += 1
+    end
+    # Copy arg (strip surrounding quotes if any) into 0x002000
+    dst = 0x002000
+    if ram8[i] == 34
+        i += 1
+        while ram8[i] != 0 and ram8[i] != 34
+            ram8[dst] = ram8[i]
+            dst += 1
+            i += 1
+        end
+    else
+        while ram8[i] != 0 and ram8[i] != 32 and ram8[i] != 9 and ram8[i] != 13 and ram8[i] != 10
+            ram8[dst] = ram8[i]
+            dst += 1
+            i += 1
+        end
+    end
+    ram8[dst] = 0
+    return dst - 0x002000
+end
+
+# ==================== MAIN SELF-HOSTED NATIVE VM ENTRY ====================
+hw_memory_barrier()
+t_start = rdtsc()
+
+argLen = parse_cli_arg()
+if argLen == 0
+    print "Zvan Self-Hosted Native VM (95% Zvan !VM.!GC + 5% x86-64 asm)"
+    print "Usage: zvan_self_vm.exe <program.zbc>"
+    return 0
+end
+
+fp = fopen(ram_str(0x002000), "rb")
+if fp == 0
+    print "[self_vm Error] Cannot open .zbc file:", ram_str(0x002000)
+    return 1
+end
+
+fileSize = fread(ram_str(0x010000), 1, 131072, fp)
+fclose(fp)
+
+# Verify ZVANBC02 / ZVANBC01 magic
+if fileSize < 16 or ram8[0x010000] != 90 or ram8[0x010001] != 86 or ram8[0x010002] != 65 or ram8[0x010003] != 78
+    print "[self_vm Error] Invalid ZBC magic header!"
+    return 1
+end
+
+pos = 0x010008
+hasVmGen = ram8[pos]
+pos += 1
+
+# Skip targetFormat string
+tfLen = read_u32(pos)
+pos += 4 + tfLen
+
+# Load String Pool into 0x040000 (offsets) / 0x050000 (null-terminated bytes)
+strCount = read_u32(pos)
+pos += 4
+strArena = 0x050000
+si = 0
+while si < strCount
+    slen = read_u32(pos)
+    pos += 4
+    ram64[0x040000 + si * 8] = strArena
+    ram64[0x048000 + si * 8] = slen
+    k = 0
+    while k < slen
+        ram8[strArena + k] = ram8[pos + k]
+        k += 1
+    end
+    ram8[strArena + slen] = 0
+    strArena += slen + 1
+    pos += slen
+    si += 1
+end
+
+# Load Function Table into 0x080000
+fnCount = read_u32(pos)
+pos += 4
+fi = 0
+while fi < fnCount
+    fnNameLen = read_u32(pos)
+    pos += 4
+    fnNameOff = strArena
+    k = 0
+    while k < fnNameLen
+        ram8[strArena + k] = ram8[pos + k]
+        k += 1
+    end
+    ram8[strArena + fnNameLen] = 0
+    strArena += fnNameLen + 1
+    pos += fnNameLen
+
+    arity = read_u16(pos)
+    pos += 2
+    lcnt = read_u16(pos)
+    pos += 2
+    coff = read_u32(pos)
+    pos += 4
+
+    base = 0x080000 + fi * 32
+    ram64[base]      = fnNameOff
+    ram64[base + 8]  = arity
+    ram64[base + 16] = lcnt
+    ram64[base + 24] = coff
+    fi += 1
+end
+
+# Skip Custom Formats section
+fmtCount = read_u32(pos)
+pos += 4
+fmi = 0
+while fmi < fmtCount
+    fl = read_u32(pos)
+    pos += 4 + fl
+    fldCnt = read_u32(pos)
+    pos += 4
+    fdi = 0
+    while fdi < fldCnt
+        pos += 1
+        l1 = read_u32(pos)
+        pos += 4 + l1
+        l2 = read_u32(pos)
+        pos += 4 + l2
+        pos += 4
+        fdi += 1
+    end
+    fmi += 1
+end
+
+# Skip Custom Header Prefix
+prefLen = read_u32(pos)
+pos += 4 + prefLen
+
+# Code Section!
+codeLen = read_u32(pos)
+pos += 4
+codeBase = pos
+
+# ==================== VM EXECUTION ENGINE ====================
+sp = 0
+fpIdx = 0
+localsTop = 0
+localsBase = 0
+listHeap = 0x100000
+ip = 0
+running = 1
+
+while running == 1 and ip < codeLen
+    op = ram8[codeBase + ip]
+    ip += 1
+
+    if op == 0
+        # NOP -> 5% inline x86-64 PAUSE
+        hw_cpu_relax()
+    elif op == 1
+        # PUSH_NULL
+        ram64[0x0A0000 + sp * 8] = 0
+        ram64[0x0A8000 + sp * 8] = 0
+        sp += 1
+    elif op == 2
+        # PUSH_BOOL
+        bv = ram8[codeBase + ip]
+        ip += 1
+        ram64[0x0A0000 + sp * 8] = 1
+        ram64[0x0A8000 + sp * 8] = bv
+        sp += 1
+    elif op == 3
+        # PUSH_INT
+        iv = read_i64(codeBase + ip)
+        ip += 8
+        ram64[0x0A0000 + sp * 8] = 2
+        ram64[0x0A8000 + sp * 8] = iv
+        sp += 1
+    elif op == 5
+        # PUSH_STR
+        sidx = read_u32(codeBase + ip)
+        ip += 4
+        ram64[0x0A0000 + sp * 8] = 3
+        ram64[0x0A8000 + sp * 8] = ram64[0x040000 + sidx * 8]
+        sp += 1
+    elif op == 7
+        # POP
+        if sp > 0 then sp -= 1
+    elif op == 8
+        # DUP
+        ram64[0x0A0000 + sp * 8] = ram64[0x0A0000 + (sp - 1) * 8]
+        ram64[0x0A8000 + sp * 8] = ram64[0x0A8000 + (sp - 1) * 8]
+        sp += 1
+    elif op == 9
+        # LOAD_GLOBAL (O(1) direct table!)
+        gidx = read_u32(codeBase + ip)
+        ip += 4
+        ram64[0x0A0000 + sp * 8] = ram64[0x0B0000 + gidx * 8]
+        ram64[0x0A8000 + sp * 8] = ram64[0x0B8000 + gidx * 8]
+        sp += 1
+    elif op == 10
+        # STORE_GLOBAL
+        gidx = read_u32(codeBase + ip)
+        ip += 4
+        sp -= 1
+        ram64[0x0B0000 + gidx * 8] = ram64[0x0A0000 + sp * 8]
+        ram64[0x0B8000 + gidx * 8] = ram64[0x0A8000 + sp * 8]
+    elif op == 11
+        # LOAD_LOCAL
+        slot = read_u16(codeBase + ip)
+        ip += 2
+        ram64[0x0A0000 + sp * 8] = ram64[0x0C0000 + (localsBase + slot) * 8]
+        ram64[0x0A8000 + sp * 8] = ram64[0x0C8000 + (localsBase + slot) * 8]
+        sp += 1
+    elif op == 12
+        # STORE_LOCAL
+        slot = read_u16(codeBase + ip)
+        ip += 2
+        sp -= 1
+        ram64[0x0C0000 + (localsBase + slot) * 8] = ram64[0x0A0000 + sp * 8]
+        ram64[0x0C8000 + (localsBase + slot) * 8] = ram64[0x0A8000 + sp * 8]
+    elif op == 13
+        # ADD (int+int OR str+str!)
+        sp -= 1
+        rt = ram64[0x0A0000 + sp * 8]
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lt = ram64[0x0A0000 + sp * 8]
+        lv = ram64[0x0A8000 + sp * 8]
+        if lt == 3 or rt == 3
+            newStr = strArena
+            if lt == 3
+                k = 0
+                while ram8[lv + k] != 0
+                    ram8[strArena] = ram8[lv + k]
+                    strArena += 1
+                    k += 1
+                end
+            end
+            if rt == 3
+                k = 0
+                while ram8[rv + k] != 0
+                    ram8[strArena] = ram8[rv + k]
+                    strArena += 1
+                    k += 1
+                end
+            end
+            ram8[strArena] = 0
+            strArena += 1
+            ram64[0x0A0000 + sp * 8] = 3
+            ram64[0x0A8000 + sp * 8] = newStr
+        else
+            ram64[0x0A0000 + sp * 8] = 2
+            ram64[0x0A8000 + sp * 8] = lv + rv
+        end
+        sp += 1
+    elif op == 14
+        # SUB
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 2
+        ram64[0x0A8000 + sp * 8] = lv - rv
+        sp += 1
+    elif op == 15
+        # MUL
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 2
+        ram64[0x0A8000 + sp * 8] = lv * rv
+        sp += 1
+    elif op == 16
+        # DIV
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 2
+        ram64[0x0A8000 + sp * 8] = lv / rv
+        sp += 1
+    elif op == 17
+        # MOD
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 2
+        ram64[0x0A8000 + sp * 8] = lv % rv
+        sp += 1
+    elif op == 18
+        # NEG
+        ram64[0x0A8000 + (sp - 1) * 8] = 0 - ram64[0x0A8000 + (sp - 1) * 8]
+    elif op == 25
+        # EQ
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 1
+        ram64[0x0A8000 + sp * 8] = lv == rv
+        sp += 1
+    elif op == 26
+        # NEQ
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 1
+        ram64[0x0A8000 + sp * 8] = lv != rv
+        sp += 1
+    elif op == 27
+        # LT
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 1
+        ram64[0x0A8000 + sp * 8] = lv < rv
+        sp += 1
+    elif op == 28
+        # LTE
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 1
+        ram64[0x0A8000 + sp * 8] = lv <= rv
+        sp += 1
+    elif op == 29
+        # GT
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 1
+        ram64[0x0A8000 + sp * 8] = lv > rv
+        sp += 1
+    elif op == 30
+        # GTE
+        sp -= 1
+        rv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lv = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 1
+        ram64[0x0A8000 + sp * 8] = lv >= rv
+        sp += 1
+    elif op == 31
+        # NOT
+        v = ram64[0x0A8000 + (sp - 1) * 8]
+        ram64[0x0A0000 + (sp - 1) * 8] = 1
+        ram64[0x0A8000 + (sp - 1) * 8] = v == 0
+    elif op == 33
+        # JMP
+        ip = read_u32(codeBase + ip)
+    elif op == 34
+        # JMP_IF_FALSE
+        tgt = read_u32(codeBase + ip)
+        ip += 4
+        sp -= 1
+        if ram64[0x0A8000 + sp * 8] == 0 then ip = tgt
+    elif op == 35
+        # JMP_IF_TRUE
+        tgt = read_u32(codeBase + ip)
+        ip += 4
+        sp -= 1
+        if ram64[0x0A8000 + sp * 8] != 0 then ip = tgt
+    elif op == 36
+        # MAKE_LIST
+        cnt = read_u32(codeBase + ip)
+        ip += 4
+        lptr = listHeap
+        listHeap += 8 + (cnt + 16) * 16
+        ram64[lptr] = cnt
+        i = cnt - 1
+        while i >= 0
+            sp -= 1
+            ram64[lptr + 8 + i * 16]  = ram64[0x0A0000 + sp * 8]
+            ram64[lptr + 16 + i * 16] = ram64[0x0A8000 + sp * 8]
+            i -= 1
+        end
+        ram64[0x0A0000 + sp * 8] = 4
+        ram64[0x0A8000 + sp * 8] = lptr
+        sp += 1
+    elif op == 39
+        # INDEX_GET
+        sp -= 1
+        idx = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lptr = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = ram64[lptr + 8 + idx * 16]
+        ram64[0x0A8000 + sp * 8] = ram64[lptr + 16 + idx * 16]
+        sp += 1
+    elif op == 40
+        # INDEX_SET
+        sp -= 1
+        vt = ram64[0x0A0000 + sp * 8]
+        vv = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        idx = ram64[0x0A8000 + sp * 8]
+        sp -= 1
+        lptr = ram64[0x0A8000 + sp * 8]
+        ram64[lptr + 8 + idx * 16]  = vt
+        ram64[lptr + 16 + idx * 16] = vv
+    elif op == 42
+        # PROP_GET (len / count / size)
+        pidx = read_u32(codeBase + ip)
+        ip += 4
+        sp -= 1
+        lptr = ram64[0x0A8000 + sp * 8]
+        ram64[0x0A0000 + sp * 8] = 2
+        ram64[0x0A8000 + sp * 8] = ram64[lptr]
+        sp += 1
+    elif op == 72
+        # PRINT
+        argc = read_u16(codeBase + ip)
+        ip += 2
+        baseSp = sp - argc
+        i = 0
+        while i < argc
+            if i > 0 then putchar(32)
+            pt = ram64[0x0A0000 + (baseSp + i) * 8]
+            pv = ram64[0x0A8000 + (baseSp + i) * 8]
+            print_vm_val(pt, pv)
+            i += 1
+        end
+        putchar(10)
+        sp = baseSp
+    elif op == 73
+        # CALL
+        nameIdx = read_u32(codeBase + ip)
+        argc = read_u16(codeBase + ip + 4)
+        ip += 6
+        callNameOff = ram64[0x040000 + nameIdx * 8]
+
+        # Builtin `len(list)`
+        if ram8[callNameOff] == 108 and ram8[callNameOff + 1] == 101 and ram8[callNameOff + 2] == 110 and ram8[callNameOff + 3] == 0 and argc == 1
+            sp -= 1
+            lptr = ram64[0x0A8000 + sp * 8]
+            ram64[0x0A0000 + sp * 8] = 2
+            ram64[0x0A8000 + sp * 8] = ram64[lptr]
+            sp += 1
+        # Builtin `str(val)`
+        elif ram8[callNameOff] == 115 and ram8[callNameOff + 1] == 116 and ram8[callNameOff + 2] == 114 and ram8[callNameOff + 3] == 0 and argc == 1
+            sp -= 1
+            st = ram64[0x0A0000 + sp * 8]
+            sv = ram64[0x0A8000 + sp * 8]
+            if st == 3
+                ram64[0x0A0000 + sp * 8] = 3
+                ram64[0x0A8000 + sp * 8] = sv
+            else
+                newStr = strArena
+                nv = sv
+                if nv < 0
+                    ram8[strArena] = 45
+                    strArena += 1
+                    nv = 0 - nv
+                end
+                if nv == 0
+                    ram8[strArena] = 48
+                    strArena += 1
+                else
+                    tbuf = 0x003100
+                    tlen = 0
+                    while nv > 0
+                        ram8[tbuf + tlen] = 48 + (nv % 10)
+                        tlen += 1
+                        nv = nv / 10
+                    end
+                    while tlen > 0
+                        tlen -= 1
+                        ram8[strArena] = ram8[tbuf + tlen]
+                        strArena += 1
+                    end
+                end
+                ram8[strArena] = 0
+                strArena += 1
+                ram64[0x0A0000 + sp * 8] = 3
+                ram64[0x0A8000 + sp * 8] = newStr
+            end
+            sp += 1
+        # Builtin `push(list, val)`
+        elif ram8[callNameOff] == 112 and ram8[callNameOff + 1] == 117 and ram8[callNameOff + 2] == 115 and ram8[callNameOff + 3] == 104 and ram8[callNameOff + 4] == 0 and argc == 2
+            sp -= 1
+            vt = ram64[0x0A0000 + sp * 8]
+            vv = ram64[0x0A8000 + sp * 8]
+            sp -= 1
+            lptr = ram64[0x0A8000 + sp * 8]
+            cnt = ram64[lptr]
+            ram64[lptr + 8 + cnt * 16]  = vt
+            ram64[lptr + 16 + cnt * 16] = vv
+            ram64[lptr] = cnt + 1
+            ram64[0x0A0000 + sp * 8] = 4
+            ram64[0x0A8000 + sp * 8] = lptr
+            sp += 1
+        else
+            # Lookup user function in Function Table
+            found = -1
+            fi = 0
+            while fi < fnCount
+                fbase = 0x080000 + fi * 32
+                if cstr_eq_ram(ram64[fbase], callNameOff) == 1
+                    found = fi
+                    fi = fnCount
+                else
+                    fi += 1
+                end
+            end
+            if found >= 0
+                fbase = 0x080000 + found * 32
+                fArity = ram64[fbase + 8]
+                fLocals = ram64[fbase + 16]
+                fOff = ram64[fbase + 24]
+
+                # Push CallFrame
+                frBase = 0x0D0000 + fpIdx * 24
+                ram64[frBase]      = ip
+                ram64[frBase + 8]  = localsBase
+                ram64[frBase + 16] = localsTop
+                fpIdx += 1
+
+                newBase = localsTop
+                localsTop = newBase + fLocals
+                # Pop args into new local slots [0..argc-1]
+                ai = argc - 1
+                while ai >= 0
+                    sp -= 1
+                    ram64[0x0C0000 + (newBase + ai) * 8] = ram64[0x0A0000 + sp * 8]
+                    ram64[0x0C8000 + (newBase + ai) * 8] = ram64[0x0A8000 + sp * 8]
+                    ai -= 1
+                end
+                localsBase = newBase
+                ip = fOff
+            else
+                # Unknown builtin: pop args, push 0
+                sp -= argc
+                ram64[0x0A0000 + sp * 8] = 2
+                ram64[0x0A8000 + sp * 8] = 0
+                sp += 1
+            end
+        end
+    elif op == 74
+        # RET
+        sp -= 1
+        rt = ram64[0x0A0000 + sp * 8]
+        rv = ram64[0x0A8000 + sp * 8]
+        if fpIdx == 0
+            running = 0
+        else
+            fpIdx -= 1
+            frBase = 0x0D0000 + fpIdx * 24
+            ip         = ram64[frBase]
+            localsBase = ram64[frBase + 8]
+            localsTop  = ram64[frBase + 16]
+            ram64[0x0A0000 + sp * 8] = rt
+            ram64[0x0A8000 + sp * 8] = rv
+            sp += 1
+        end
+    elif op == 76
+        # HALT
+        running = 0
+    end
+end
+return 0
